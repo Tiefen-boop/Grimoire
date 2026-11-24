@@ -2,27 +2,27 @@ import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { XMarkIcon } from '@heroicons/react/24/outline'
 import api from '../../api/client'
-import { LIBRARY_KINDS, KIND_FILTERS, RARITIES, filterOptions, spellLevelLabel } from '../../utils/library'
+import { LIBRARY_KINDS, KIND_FILTERS, RARITIES, filterOptions, spellLevelLabel, entryLabel } from '../../utils/library'
 import FeatureFields, { mkFeature } from '../forms/FeatureFields'
 import ItemFields, { ITEM_CATEGORIES, validateItem } from '../forms/ItemFields'
 import SpellFields, { mkSpell } from '../forms/SpellFields'
 import { MarkdownHelpLink } from '../Markdown'
 import Modal from '../Modal'
-import { ABILITY_SHORT } from '../EffectsEditor'
 import TagInput from './TagInput'
-import BundleEditor from './BundleEditor'
+import GroupTags from './GroupTags'
+import GroupContents from './GroupContents'
+import ClassSettings, { mkClass, missingClassSettings } from './ClassSettings'
 
-const HIT_DICE = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20']
 // Effect previews in the library use a plain level 1 character
 const NEUTRAL_STATS = { strength: 10, dexterity: 10, constitution: 10, intelligence: 10, wisdom: 10, charisma: 10, proficiency_bonus: 2, level: 1, classes: [] }
 
 const mkItem = type => ITEM_CATEGORIES.find(c => c.type === type).mkDefault()
 const defaults = {
-  feature: () => ({ data: mkFeature(),        meta: { races: [], backgrounds: [], classes: [], subclasses: [], feat: false } }),
+  feature: () => ({ data: mkFeature(),        meta: { races: [], backgrounds: [], classes: [], feat: false } }),
   item:    () => ({ data: mkItem('weapon'),   meta: { rarity: '' } }),
-  spell:   () => ({ data: mkSpell(0),         meta: { classes: [] } }),
-  race:    () => ({ data: { name: '', description: '' }, meta: { entries: [] } }),
-  class:   () => ({ data: { name: '', description: '', hit_die: '', is_spellcaster: false, casting_ability: '', slot_recovery: 'long', spell_preparation: '' }, meta: { entries: [] } }),
+  spell:   () => ({ data: mkSpell(0),         meta: { classes: [], grants: [] } }),
+  race:    () => ({ data: { name: '', description: '' }, meta: { parent: null, order: [] } }),
+  class:   () => ({ data: mkClass(),          meta: { parent: null } }),
 }
 
 // Add/edit window for one library entry. `entry` is the full entry, or { kind } (optionally with data/meta) for a new one.
@@ -37,17 +37,88 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
   const [error, setError]       = useState('')
   const [busy, setBusy]         = useState(false)
   const [discard, setDiscard]   = useState(false)
+  const [contents, setContents] = useState(entry.entries || [])
   const data = watch('data')
   const setMeta = patch => { setTouched(true); setMetaState(m => ({ ...m, ...patch })) }
   const one = LIBRARY_KINDS.find(k => k.kind === kind).one
   const suggestions = key => filterOptions(entries, kind, KIND_FILTERS[kind].find(f => f.key === key))
-  // Class names known from features, spells and classes
-  const classNames = [...new Set([
-    ...filterOptions(entries, 'feature', KIND_FILTERS.feature.find(f => f.key === 'class')),
-    ...filterOptions(entries, 'spell', KIND_FILTERS.spell.find(f => f.key === 'class')),
-    ...entries.filter(e => e.kind === 'class').map(e => e.name),
-  ])].sort()
-  const raceNames = [...new Set([...(kind === 'feature' ? suggestions('race') : []), ...entries.filter(e => e.kind === 'race').map(e => e.name)])].sort()
+
+  // ── Race/class tags ──
+  // Races/classes made by tagging are only created when the entry is saved. `key` stands in for their id until then.
+  const [created, setCreated] = useState([])        // { key, kind, name, parent (id or key), data }
+  const [classPrompt, setClassPrompt] = useState(null)  // { field, name, sub, data, error }: settings of a new class
+  const [typing, setTyping] = useState({})          // tag boxes with text that wasn't added yet
+  const groupsOf = groupKind => {
+    const known = entries.filter(e => e.kind === groupKind).map(e => ({ ref: e.id, name: e.name, parent: e.meta.parent || null, label: entryLabel(e), subclassLevel: e.subclass_level }))
+    const all   = [...known, ...created.filter(c => c.kind === groupKind).map(c => ({ ref: c.key, name: c.name, parent: c.parent, isNew: true, subclassLevel: c.data?.subclass_level }))]
+    const find  = ref => all.find(g => String(g.ref) === String(ref))
+    return all.map(g => ({ ...g, label: g.label || (g.parent ? `${find(g.parent)?.name} (${g.name})` : g.name) })).sort((a, b) => a.label.localeCompare(b.label))
+  }
+  const races = groupsOf('race'), classes = groupsOf('class')
+  const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+  // Tag fields: which group kind they take, and whether their tags have a level
+  const FIELDS = {
+    races:   { groupKind: 'race',  levels: false },
+    classes: { groupKind: 'class', levels: kind === 'feature', baseOnly: kind === 'spell' },
+    grants:  { groupKind: 'class', levels: true },
+  }
+  const tagValues = field => (meta[field] || []).map(t => FIELDS[field].levels ? { ref: t.id, level: t.level } : { ref: t })
+  const setTags   = (field, values) => setMeta({ [field]: values.map(v => FIELDS[field].levels ? { id: v.ref, level: v.level ?? null } : v.ref) })
+
+  function addTag(field, group, base) {
+    const values = tagValues(field)
+    if (values.some(v => String(v.ref) === String(group.ref))) return
+    // A subclass's features start where the subclass is chosen
+    setTags(field, [...values, { ref: group.ref, level: FIELDS[field].levels ? (group.parent ? parseInt(base?.subclassLevel ?? base?.data?.subclass_level) || 1 : 1) : undefined }])
+  }
+  function create(field, name, sub, base, data) {
+    const groupKind = FIELDS[field].groupKind
+    const stamp = `new${Date.now()}`
+    const list = []
+    if (!base) { base = { key: `${stamp}a`, ref: `${stamp}a`, kind: groupKind, name, parent: null, data: data || {} }; list.push(base) }
+    let group = base
+    if (sub) { group = { key: `${stamp}b`, ref: `${stamp}b`, kind: groupKind, name: sub, parent: base.ref, data: {} }; list.push(group) }
+    setCreated(prev => [...prev, ...list])
+    addTag(field, group, base)
+  }
+  // "Elf" is the whole race, "Elf (Wood)" one subrace; the same goes for classes. Returns an error text, if any.
+  function addTyped(field, text) {
+    const { groupKind, baseOnly } = FIELDS[field]
+    const known = groupKind === 'race' ? races : classes
+    const match = known.find(g => same(g.label, text))
+    if (match) {
+      if (baseOnly && match.parent) return 'Only whole classes have spell lists.'
+      addTag(field, match, known.find(g => String(g.ref) === String(match.parent)))
+      return ''
+    }
+    const parts = text.match(/^([^()]+?)\s*(?:\(([^()]+)\))?$/)
+    if (!parts) return 'Write it like "Elf" or "Elf (Wood)".'
+    const name = parts[1].trim(), sub = (parts[2] || '').trim()
+    if (baseOnly && sub) return 'Only whole classes have spell lists.'
+    const base = known.find(g => !g.parent && same(g.name, name))
+    if (!base && groupKind === 'class') setClassPrompt({ field, name, sub, data: mkClass(), error: '' })
+    else create(field, name, sub, base)
+    return ''
+  }
+  function confirmClass() {
+    const missing = missingClassSettings(classPrompt.data)
+    if (missing) { setClassPrompt(p => ({ ...p, error: missing })); return }
+    const { field, name, sub, data } = classPrompt
+    create(field, name, sub, null, { ...data, name })
+    setClassPrompt(null)
+  }
+  // Only what is still tagged gets created (with its base race/class)
+  function usedCreated() {
+    const used = new Set(Object.keys(FIELDS).flatMap(f => (meta[f] || []).map(t => String(t?.id ?? t))))
+    for (const c of created) if (used.has(c.key) && c.parent) used.add(String(c.parent))
+    return created.filter(c => used.has(c.key))
+  }
+  const groupTags = (field, label, placeholder) => (
+    <GroupTags label={label} placeholder={placeholder} values={tagValues(field)} withLevels={FIELDS[field].levels}
+      groups={(FIELDS[field].groupKind === 'race' ? races : classes).filter(g => !FIELDS[field].baseOnly || !g.parent)}
+      onAdd={text => addTyped(field, text)} onChange={v => setTags(field, v)} onTyping={on => setTyping(t => ({ ...t, [field]: on }))} />
+  )
 
   function changeItemType(type) {
     const old = getValues('data')
@@ -57,6 +128,8 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
   }
 
   async function save() {
+    if (classPrompt) return
+    if (Object.values(typing).some(Boolean)) { setError('Finish or clear the tag being typed first.'); return }
     let d = getValues('data')
     if (!String(d.name || '').trim()) { setError('Name is required.'); return }
     if (kind === 'item') {
@@ -65,15 +138,15 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
       if (check.error) { setError('Fix the marked field before saving.'); return }
       d = { ...d, ...check.patch }
     }
-    if (kind === 'class') {
-      const missing = [!d.hit_die && 'hit die', d.is_spellcaster && !d.casting_ability && 'casting ability', d.is_spellcaster && !d.spell_preparation && 'spell preparation type'].filter(Boolean)
-      if (missing.length) { setError(`Missing: ${missing.join(', ')}.`); return }
+    if (kind === 'class' && !meta.parent) {
+      const missing = missingClassSettings(d)
+      if (missing) { setError(missing); return }
     }
     setBusy(true); setError('')
     try {
-      const body = { kind, name: d.name, source_id: sourceId || null, meta, data: d }
+      const body = { kind, name: d.name, source_id: sourceId || null, meta, data: d, create: usedCreated() }
       const r = entry.id ? await api.put(`/library/${entry.id}`, body) : await api.post('/library', body)
-      onSaved(r.data)
+      onSaved(r.data.id)
     } catch (err) {
       setError(err.response?.data?.error || "Couldn't reach the server. Not saved.")
       setBusy(false)
@@ -121,57 +194,46 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
                   {[0,1,2,3,4,5,6,7,8,9].map(l => <option key={l} value={l}>{spellLevelLabel(l)}</option>)}
                 </select>
               </label>
-              <TagInput label="Classes" values={meta.classes} onChange={v => setMeta({ classes: v })} suggestions={classNames} />
+              {groupTags('classes', 'On the spell list of', 'Add class…')}
+              {groupTags('grants', 'Always granted by', 'e.g. Cleric (Life Domain)')}
             </>}
           </div>
-          {kind === 'feature' && (
+          {kind === 'feature' && <>
             <div className="flex flex-wrap gap-x-5 gap-y-2 items-end">
-              <TagInput label="Classes"     values={meta.classes}     onChange={v => setMeta({ classes: v })}     suggestions={classNames} />
-              <TagInput label="Subclasses"  values={meta.subclasses}  onChange={v => setMeta({ subclasses: v })}  suggestions={suggestions('subclass')} />
-              <TagInput label="Races"       values={meta.races}       onChange={v => setMeta({ races: v })}       suggestions={raceNames} />
+              {groupTags('classes', 'Classes', 'e.g. Fighter (Champion)')}
+              {groupTags('races', 'Races', 'e.g. Elf (Wood)')}
               <TagInput label="Backgrounds" values={meta.backgrounds} onChange={v => setMeta({ backgrounds: v })} suggestions={suggestions('background')} />
               <label className="flex items-center gap-1.5 text-sm text-stone-400 cursor-pointer select-none pb-1">
                 <input type="checkbox" checked={meta.feat} onChange={e => setMeta({ feat: e.target.checked })} className="accent-red-700 w-4 h-4" /> Feat
               </label>
             </div>
-          )}
+            <p className="text-xs text-stone-500">
+              “Elf” is every elf, “Elf (Wood)” only that subrace; classes and subclasses work the same. Ones that don't exist yet are created when you save.
+              A class tag without a level is a choice: it can be imported, but isn't given automatically.
+            </p>
+          </>}
 
           {kind === 'feature' && <FeatureFields path="data" {...form} charStats={NEUTRAL_STATS} showSource={false} />}
           {kind === 'item'    && <ItemFields key={data.type} path="data" {...form} charStats={NEUTRAL_STATS} error={itemError} onClearError={k => setItemError(e => e === k ? null : e)} />}
           {kind === 'spell'   && <SpellFields path="data" {...form} />}
           {(kind === 'race' || kind === 'class') && <>
-            <div className="flex gap-2 flex-wrap items-center">
-              <input {...register('data.name')} className="input flex-1 min-w-40" placeholder={kind === 'race' ? 'Race name' : 'Class name'} autoFocus={!entry.id} />
-              {kind === 'class' && <>
-                <select {...register('data.hit_die')} aria-label="Hit die" className="input !w-24">
-                  <option value="">HD</option>
-                  {HIT_DICE.map(d => <option key={d}>{d}</option>)}
+            <div className="flex gap-3 flex-wrap items-end">
+              <label className="flex-1 min-w-40">
+                <span className="label text-xs">Name</span>
+                <input {...register('data.name')} className="input w-full" placeholder={meta.parent ? (kind === 'race' ? 'e.g. Wood' : 'e.g. Champion') : (kind === 'race' ? 'Race name' : 'Class name')} autoFocus={!entry.id} />
+              </label>
+              <label>
+                <span className="label text-xs">{kind === 'race' ? 'Subrace of' : 'Subclass of'}</span>
+                <select value={meta.parent || ''} disabled={!!entry.id} onChange={e => setMeta({ parent: parseInt(e.target.value) || null })} className="input !w-44">
+                  <option value="">— (a whole {kind})</option>
+                  {(kind === 'race' ? races : classes).filter(g => !g.parent && g.ref !== entry.id).map(g => <option key={g.ref} value={g.ref}>{g.label}</option>)}
                 </select>
-                <label className="flex items-center gap-1.5 text-sm text-stone-400 cursor-pointer select-none">
-                  <input type="checkbox" {...register('data.is_spellcaster')} className="accent-red-700 w-4 h-4" /> Spellcaster
-                </label>
-              </>}
+              </label>
             </div>
-            {kind === 'class' && data.is_spellcaster && (
-              <div className="flex gap-2 flex-wrap">
-                <select {...register('data.casting_ability')} className="input !w-44">
-                  <option value="">— casting ability —</option>
-                  {Object.entries(ABILITY_SHORT).map(([a, s]) => <option key={a} value={a}>{s} — {a[0].toUpperCase() + a.slice(1)}</option>)}
-                </select>
-                <select {...register('data.slot_recovery')} className="input !w-40">
-                  <option value="long">Long rest slots</option>
-                  <option value="short">Short rest slots</option>
-                </select>
-                <select {...register('data.spell_preparation')} className="input !w-44">
-                  <option value="">— spell type —</option>
-                  <option value="prepared">Prepares Spells</option>
-                  <option value="known">Spells Known</option>
-                </select>
-              </div>
-            )}
+            {kind === 'class' && !meta.parent && <ClassSettings data={data} onChange={patch => { for (const [k, v] of Object.entries(patch)) setValue(`data.${k}`, v, { shouldDirty: true }) }} />}
             <textarea dir="auto" {...register('data.description')} className="input w-full resize-none" rows={3} placeholder="Description (optional, supports markdown)" />
             <div className="text-right"><MarkdownHelpLink /></div>
-            <BundleEditor kind={kind} items={meta.entries} onChange={v => setMeta({ entries: v })} entries={entries} sources={sources} />
+            {entry.id && <GroupContents kind={kind} items={contents} onChange={v => { setContents(v); setMeta({ order: v.map(it => it.id) }) }} entries={entries} sources={sources} />}
           </>}
         </div>
 
@@ -182,6 +244,12 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
           <button type="button" onClick={save} disabled={busy} className="btn btn-primary btn-sm">{busy ? 'Saving…' : 'Save'}</button>
         </div>
       </div>
+      <Modal open={!!classPrompt} title={`New class: ${classPrompt?.name}`} confirmLabel="Add class" onConfirm={confirmClass} onCancel={() => setClassPrompt(null)}>
+        {classPrompt && <div className="space-y-2">
+          <ClassSettings data={classPrompt.data} onChange={patch => setClassPrompt(p => ({ ...p, data: { ...p.data, ...patch }, error: '' }))} />
+          {classPrompt.error && <p className="text-red-400 text-xs">{classPrompt.error}</p>}
+        </div>}
+      </Modal>
       <Modal open={discard} title="Discard changes?" danger confirmLabel="Discard" cancelLabel="Keep editing" onConfirm={onClose} onCancel={() => setDiscard(false)}>
         Your changes to this {one} haven't been saved.
       </Modal>

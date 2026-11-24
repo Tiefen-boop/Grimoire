@@ -189,10 +189,11 @@ CREATE TABLE IF NOT EXISTS library_entries (
   kind TEXT NOT NULL CHECK(kind IN ('feature', 'item', 'spell', 'race', 'class')),
   name TEXT NOT NULL,
   source_id INTEGER REFERENCES library_sources(id) ON DELETE SET NULL,
-  -- Filter tags (feature: races/backgrounds/classes/subclasses/feat, item: rarity, spell: classes),
-  -- or the bundle contents (race: [{id}], class: [{id, level, subclass}]). JSON object.
+  -- JSON object. Features: {races: [id], classes: [{id, level}], backgrounds, feat}, spells: {classes: [id], grants: [{id, level}]},
+  -- items: {rarity}. The ids are race/class entries; those (subraces/subclasses have a parent) are {parent, order?},
+  -- and contain whatever is tagged with them.
   meta TEXT NOT NULL DEFAULT '{}',
-  -- The entry as stored on a sheet (feature/item/spell), or class settings (hit die, casting). JSON object.
+  -- The entry as stored on a sheet (feature/item/spell), or class settings (hit die, casting, subclass level). JSON object.
   data TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS library_entries_kind ON library_entries(kind);

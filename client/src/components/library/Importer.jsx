@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { XMarkIcon, ChevronDownIcon } from '@heroicons/react/24/outline'
 import api from '../../api/client'
-import { LIBRARY_KINDS, filterEntries, bundleIds, planImport, planSummary } from '../../utils/library'
+import { LIBRARY_KINDS, filterEntries, entryLabel, importable, bundleIds, planImport, planSummary } from '../../utils/library'
 import LibraryFilters, { SourceTag, entryDetails } from './LibraryFilters'
 import EntryPreview from './EntryPreview'
 
@@ -32,10 +32,11 @@ export default function Importer({ getCharacter, onImport, onClose }) {
   }, [onClose])
 
   const entries  = library?.entries || []
+  const offered  = useMemo(() => (library?.entries || []).filter(importable).sort((a, b) => entryLabel(a).localeCompare(entryLabel(b))), [library])
   const sources  = library?.sources || []
   const byId     = useMemo(() => new Map(entries.map(e => [e.id, e])), [entries])
   const sourceOf = e => sources.find(s => s.id === e.source_id)
-  const shown    = filterEntries(entries, kind, filters[kind])
+  const shown    = filterEntries(offered, kind, filters[kind])
 
   const onSheet = e => {
     if (e.kind === 'feature') return (char.features_list || []).some(f => f?.library_id === e.id)
@@ -99,7 +100,7 @@ export default function Importer({ getCharacter, onImport, onClose }) {
           })}
         </div>
         <div className="px-4 py-3 border-b border-stone-800">
-          <LibraryFilters kind={kind} entries={entries} sources={sources} filters={filters[kind] || {}}
+          <LibraryFilters kind={kind} entries={offered} sources={sources} filters={filters[kind] || {}}
             onChange={f => setFilters(prev => ({ ...prev, [kind]: f }))} />
         </div>
 
@@ -108,7 +109,7 @@ export default function Importer({ getCharacter, onImport, onClose }) {
           {!library && !loadError && <p className="text-stone-500 text-sm p-4">Loading…</p>}
           {library && shown.length === 0 && (
             <p className="text-stone-500 text-sm italic p-4">
-              {entries.some(e => e.kind === kind) ? 'Nothing matches the filters.' : 'The library has none of these yet. Admins can add them.'}
+              {offered.some(e => e.kind === kind) ? 'Nothing matches the filters.' : 'The library has none of these yet. Admins can add them.'}
             </p>
           )}
           {shown.length > 0 && (
@@ -122,12 +123,12 @@ export default function Importer({ getCharacter, onImport, onClose }) {
             return (
               <div key={e.id} className="border-b border-stone-800">
                 <div className={`flex items-center gap-3 px-4 py-2 ${isBlocked ? 'opacity-60' : ''}`}>
-                  <input type="checkbox" checked={!isBlocked && selected.has(e.id)} disabled={isBlocked} aria-label={`Select ${e.name}`}
+                  <input type="checkbox" checked={!isBlocked && selected.has(e.id)} disabled={isBlocked} aria-label={`Select ${entryLabel(e)}`}
                     onChange={() => toggle(setSelected, e.id)} className="accent-red-700 w-4 h-4 shrink-0" />
                   <div className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer select-none" onClick={() => toggle(setOpenRows, e.id)}>
                     <ChevronDownIcon className={`w-4 h-4 text-stone-500 shrink-0 transition-transform ${isOpen ? '' : '-rotate-90'}`} />
                     <div className="flex-1 min-w-0">
-                      <span className="text-stone-100 text-sm font-medium">{e.name}</span>
+                      <span className="text-stone-100 text-sm font-medium">{entryLabel(e)}</span>
                       <span className="text-stone-500 text-xs ml-2">{entryDetails(e)}</span>
                     </div>
                     {onSheet(e) && <span className="text-[11px] text-emerald-400 shrink-0">On sheet</span>}

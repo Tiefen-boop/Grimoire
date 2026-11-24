@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { PlusIcon, PencilIcon, TrashIcon, DocumentDuplicateIcon, ChevronDownIcon, CheckIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import api from '../api/client'
 import Modal from '../components/Modal'
-import { LIBRARY_KINDS, filterEntries } from '../utils/library'
+import { LIBRARY_KINDS, filterEntries, entryLabel } from '../utils/library'
 import LibraryFilters, { SourceTag, entryDetails } from '../components/library/LibraryFilters'
 import EntryPreview from '../components/library/EntryPreview'
 import EntryEditor from '../components/library/EntryEditor'
 
 const errorText = err => err.response?.data?.error || "Couldn't reach the server."
-const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+const byLabel = (a, b) => entryLabel(a).localeCompare(entryLabel(b), undefined, { sensitivity: 'base' })
 
 // Admin page: the content library that players and DMs import from
 export default function Library() {
@@ -31,7 +31,7 @@ export default function Library() {
   useEffect(() => { load() }, [])
 
   const byId  = useMemo(() => new Map(entries.map(e => [e.id, e])), [entries])
-  const shown = tab === 'sources' ? [] : filterEntries(entries, tab, filters[tab])
+  const shown = tab === 'sources' ? [] : filterEntries(entries, tab, filters[tab]).sort(byLabel)
   const kind  = LIBRARY_KINDS.find(k => k.kind === tab)
 
   async function openEditor(id, duplicate = false) {
@@ -41,17 +41,19 @@ export default function Library() {
       setEditing(duplicate ? { ...data, id: undefined, data: { ...data.data, name: `${data.name} (copy)` } } : data)
     } catch (err) { setError(errorText(err)) }
   }
-  function saved(row) {
-    setEntries(prev => [...prev.filter(e => e.id !== row.id), row].sort(byName))
-    setOpenRows(prev => { const n = new Set(prev); n.delete(row.id); return n })
+  // Reloads everything: saving may have made races/classes, or changed what they contain
+  async function saved(id) {
+    setOpenRows(prev => { const n = new Set(prev); n.delete(id); return n })
     setEditing(null)
+    await load()
   }
   async function confirmDelete() {
     const target = deleting
     setDeleting(null)
     try { await api.delete(`/library/${target.id}`); await load() } catch (err) { setError(errorText(err)) }
   }
-  const usedIn = id => entries.filter(e => (e.meta.entries || []).some(x => x.id === id))
+  const usedIn = id => entries.filter(e => (e.entries || []).some(x => x.id === id))
+  const isGroup = e => e?.kind === 'race' || e?.kind === 'class'
 
   if (loading) return <div className="text-stone-400">Loading…</div>
   return (
@@ -91,14 +93,14 @@ export default function Library() {
                       onClick={() => setOpenRows(prev => { const n = new Set(prev); n.has(e.id) ? n.delete(e.id) : n.add(e.id); return n })}>
                       <ChevronDownIcon className={`w-4 h-4 text-stone-500 shrink-0 transition-transform ${isOpen ? '' : '-rotate-90'}`} />
                       <div className="flex-1 min-w-0">
-                        <span className="text-stone-100 text-sm font-medium">{e.name}</span>
+                        <span className="text-stone-100 text-sm font-medium">{entryLabel(e)}</span>
                         <span className="text-stone-500 text-xs ml-2">{entryDetails(e)}</span>
                       </div>
                       <SourceTag source={sources.find(s => s.id === e.source_id)} />
                     </div>
-                    <button title="Edit" aria-label={`Edit ${e.name}`} onClick={() => openEditor(e.id)} className="text-stone-500 hover:text-stone-300 p-1 rounded hover:bg-stone-700"><PencilIcon className="w-4 h-4" /></button>
-                    <button title="Duplicate" aria-label={`Duplicate ${e.name}`} onClick={() => openEditor(e.id, true)} className="text-stone-500 hover:text-stone-300 p-1 rounded hover:bg-stone-700"><DocumentDuplicateIcon className="w-4 h-4" /></button>
-                    <button title="Delete" aria-label={`Delete ${e.name}`} onClick={() => setDeleting(e)} className="text-stone-500 hover:text-red-400 p-1 rounded hover:bg-stone-700"><TrashIcon className="w-4 h-4" /></button>
+                    <button title="Edit" aria-label={`Edit ${entryLabel(e)}`} onClick={() => openEditor(e.id)} className="text-stone-500 hover:text-stone-300 p-1 rounded hover:bg-stone-700"><PencilIcon className="w-4 h-4" /></button>
+                    {!isGroup(e) && <button title="Duplicate" aria-label={`Duplicate ${e.name}`} onClick={() => openEditor(e.id, true)} className="text-stone-500 hover:text-stone-300 p-1 rounded hover:bg-stone-700"><DocumentDuplicateIcon className="w-4 h-4" /></button>}
+                    <button title="Delete" aria-label={`Delete ${entryLabel(e)}`} onClick={() => setDeleting(e)} className="text-stone-500 hover:text-red-400 p-1 rounded hover:bg-stone-700"><TrashIcon className="w-4 h-4" /></button>
                   </div>
                   {isOpen && <div className="px-3 pb-3 pl-9"><EntryPreview id={e.id} byId={byId} /></div>}
                 </div>
@@ -109,8 +111,10 @@ export default function Library() {
       )}
 
       {editing && <EntryEditor key={editing.id ?? 'new'} entry={editing} entries={entries} sources={sources} onSaved={saved} onClose={() => setEditing(null)} />}
-      <Modal open={!!deleting} title={`Delete ${deleting?.name}?`} danger confirmLabel="Delete" onConfirm={confirmDelete} onCancel={() => setDeleting(null)}>
-        It will be removed from the library{deleting && usedIn(deleting.id).length > 0 && <> and from: <b>{usedIn(deleting.id).map(e => e.name).join(', ')}</b></>}.
+      <Modal open={!!deleting} title={`Delete ${deleting ? entryLabel(deleting) : ''}?`} danger confirmLabel="Delete" onConfirm={confirmDelete} onCancel={() => setDeleting(null)}>
+        {isGroup(deleting)
+          ? <>Its tag will be taken off everything that has it{deleting.subs?.length > 0 && <>, and these will be deleted too: <b>{deleting.subs.map(s => s.name).join(', ')}</b></>}. The features and spells themselves stay. </>
+          : <>It will be removed from the library{deleting && usedIn(deleting.id).length > 0 && <> and from: <b>{usedIn(deleting.id).map(entryLabel).join(', ')}</b></>}. </>}
         Characters that already imported it keep their copy.
       </Modal>
     </div>

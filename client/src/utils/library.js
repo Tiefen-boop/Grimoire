@@ -1,6 +1,8 @@
 // Content library helpers: filtering, and turning library entries into sheet entries.
 // Imported copies carry `library_id` (the entry they came from), so the same feature/spell isn't imported twice.
 // A class linked to a library class carries `library_class_id` and `library_granted` (entry ids it already received).
+// Races and classes contain the features/spells tagged with them; the server works that out (`entries` on race/class rows).
+// Subraces and subclasses are races/classes with a parent.
 
 export const LIBRARY_KINDS = [
   { kind: 'feature', label: 'Features', one: 'feature' },
@@ -17,10 +19,10 @@ export const spellLevelLabel = lvl => lvl === 0 ? 'Cantrip' : `Level ${lvl}`
 // Filters per kind: how to read an entry's values, used for both the option lists and the matching
 export const KIND_FILTERS = {
   feature: [
-    { key: 'race',       label: 'Race',       values: e => e.meta.races || [] },
+    { key: 'race',       label: 'Race',       values: e => e.tags?.races || [] },
     { key: 'background', label: 'Background', values: e => e.meta.backgrounds || [] },
-    { key: 'class',      label: 'Class',      values: e => e.meta.classes || [] },
-    { key: 'subclass',   label: 'Subclass',   values: e => e.meta.subclasses || [] },
+    { key: 'class',      label: 'Class',      values: e => e.tags?.classes || [] },
+    { key: 'subclass',   label: 'Subclass',   values: e => e.tags?.subclasses || [] },
     { key: 'feat',       label: 'Feats',      values: e => e.meta.feat ? ['Feats only'] : [] },
   ],
   item: [
@@ -28,7 +30,7 @@ export const KIND_FILTERS = {
     { key: 'rarity', label: 'Rarity', values: e => e.meta.rarity ? [e.meta.rarity] : [] },
   ],
   spell: [
-    { key: 'class',  label: 'Class',  values: e => e.meta.classes || [] },
+    { key: 'class',  label: 'Class',  values: e => e.tags?.classes || [] },
     { key: 'level',  label: 'Level',  values: e => [String(e.level ?? 0)] },
     { key: 'school', label: 'School', values: e => e.school ? [e.school] : [] },
   ],
@@ -38,11 +40,17 @@ export const KIND_FILTERS = {
 
 const norm = s => String(s ?? '').trim().toLowerCase()
 
+// Subraces are called "Elf (Wood)"
+export const entryLabel = e => e.label || e.name
+
+// Subclasses are chosen on the sheet, and a race with subraces is imported as one of those
+export const importable = e => e.kind === 'class' ? !e.parent_name : e.kind === 'race' ? !e.subs?.length : true
+
 export function filterEntries(entries, kind, filters = {}) {
   const words = norm(filters.search).split(/\s+/).filter(Boolean)
   return entries.filter(e => {
     if (e.kind !== kind) return false
-    if (words.length && !words.every(w => norm(e.name).includes(w))) return false
+    if (words.length && !words.every(w => norm(entryLabel(e)).includes(w))) return false
     if (filters.source && String(e.source_id ?? 'none') !== String(filters.source)) return false
     return KIND_FILTERS[kind].every(f => !filters[f.key] || f.values(e).some(v => norm(v) === norm(filters[f.key])))
   })
@@ -65,7 +73,7 @@ export function filterOptions(entries, kind, filter) {
 
 function featureOrigin(entry, tag) {
   const m = entry.meta || {}
-  return m.subclasses?.[0] || m.classes?.[0] || m.races?.[0] || m.backgrounds?.[0] || (m.feat ? 'Feat' : '') || tag || ''
+  return entry.tags?.origin || m.backgrounds?.[0] || (m.feat ? 'Feat' : '') || tag || ''
 }
 
 export function toSheetFeature(entry, origin) {
@@ -90,7 +98,7 @@ export function toSheetSpell(entry) {
 // ── Import ─────────────────────────────────────────────────────────────────
 
 export const bundleIds = entry =>
-  entry.kind === 'race' || entry.kind === 'class' ? (entry.meta.entries || []).map(e => e.id) : []
+  (entry.entries || []).map(e => e.id)
 
 const has = (list, id) => (list || []).some(x => x?.library_id === id)
 
@@ -103,6 +111,7 @@ function startPlan(char) {
     added:   { feature: 0, item: 0, spell: 0, race: 0, class: 0 },
     skipped: 0,          // features/spells that were already on the sheet
     warnings: [],
+    imported_classes: [],
   }
 }
 
@@ -118,12 +127,12 @@ function addSpellTo(plan, entry, cls) {
   plan.added.spell++
 }
 
-// Give a class everything its library bundle grants up to its level (and for its subclass).
+// Give a class everything its library class grants up to its level (and for its subclass).
 // Entries already granted aren't given again, so deleting one from the sheet sticks — unless `again` (explicit re-import).
 function grantBundle(plan, cls, bundle, byId, again = false) {
   const granted = new Set(cls.library_granted || [])
   const level   = parseInt(cls.level) || 0
-  const entries = [...(bundle.meta.entries || [])].sort((a, b) => a.level - b.level)
+  const entries = [...(bundle.entries || [])].sort((a, b) => a.level - b.level)
   for (const e of entries) {
     if (e.level > level) continue
     if (e.subclass && norm(e.subclass) !== norm(cls.subclass)) continue
@@ -157,8 +166,8 @@ export function planImport(char, selected, byId, { sources = [], spellClass = -1
       else plan.warnings.push(`${entry.name}: choose a spellcasting class to import spells into.`)
     }
     if (entry.kind === 'race') {
-      for (const id of bundleIds(entry)) if (byId.get(id)) addFeatureTo(plan, byId.get(id), entry.name)
-      if (!plan.race.trim()) plan.race = entry.name
+      for (const id of bundleIds(entry)) if (byId.get(id)) addFeatureTo(plan, byId.get(id), entryLabel(entry))
+      if (!plan.race.trim()) plan.race = entryLabel(entry)
       plan.added.race++
     }
     if (entry.kind === 'class') {
@@ -182,6 +191,7 @@ export function planImport(char, selected, byId, { sources = [], spellClass = -1
         plan.classes.push(cls)
       }
       grantBundle(plan, cls, entry, byId, true)
+      plan.imported_classes.push(entry)
       plan.added.class++
     }
   }
@@ -193,6 +203,15 @@ export function planGrants(char, classIndex, bundle, byId) {
   const plan = startPlan(char)
   grantBundle(plan, plan.classes[classIndex], bundle, byId)
   return plan
+}
+
+// Whether the player should now be asked for this class's subclass: the library subclasses to choose from, or null
+export function subclassChoice(cls, bundle) {
+  const subs = bundle.subs || []
+  const at   = parseInt(bundle.data?.subclass_level)
+  if (!subs.length || !at || (parseInt(cls.level) || 0) < at) return null
+  if (String(cls.subclass || '').trim() || cls.library_no_subclass) return null
+  return subs
 }
 
 export function planSummary({ added, skipped }) {

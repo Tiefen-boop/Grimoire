@@ -6,7 +6,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { PlusIcon, TrashIcon, ChevronDownIcon, PencilIcon, CheckIcon, SparklesIcon, XMarkIcon, CameraIcon, UserCircleIcon, ClockIcon, MoonIcon } from '@heroicons/react/24/outline'
 import Markdown from '../components/Markdown'
 import Importer from '../components/library/Importer'
-import { planGrants, planSummary } from '../utils/library'
+import { planGrants, subclassChoice, planSummary } from '../utils/library'
 import EquipmentSection from '../components/EquipmentSection'
 import Modal from '../components/Modal'
 import { evalFormula, canonicalizeFormula } from '../utils/formulaEval'
@@ -1529,7 +1529,8 @@ export default function CharacterSheet() {
   const [pdfGenerating,  setPdfGenerating]  = useState(false)
   const [importerOpen,   setImporterOpen]   = useState(false)
   const [importNotice,   setImportNotice]   = useState(null)  // { title, text } after automatic class grants
-  const [classSubclasses, setClassSubclasses] = useState({})  // library class id → subclass names in its bundle
+  const [classSubclasses, setClassSubclasses] = useState({})  // library class id → its subclass names
+  const [subclassPrompts, setSubclassPrompts] = useState([])  // [{ classId, className, level, subs }] subclass choices waiting for an answer
   const [campaignChars, setCampaignChars] = useState([])
   const [equipmentHasEditing, setEquipmentHasEditing] = useState(false)
   const [tempHpDisplayStr, setTempHpDisplayStr] = useState('')
@@ -1730,7 +1731,7 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     setEditingClasses(prev => new Set([...prev, fieldId]))
     const libId = allClasses[i]?.library_class_id
     if (libId) api.get(`/library/${libId}`)
-      .then(r => setClassSubclasses(prev => ({ ...prev, [libId]: [...new Set((r.data.meta.entries || []).map(e => e.subclass).filter(Boolean))].sort() })))
+      .then(r => setClassSubclasses(prev => ({ ...prev, [libId]: (r.data.subs || []).map(s => s.name) })))
       .catch(() => {})
   }
   function stopEditClass(fieldId) {
@@ -1798,7 +1799,7 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     })
   }
 
-  // Give a class imported from the library what its bundle grants at its current level and subclass.
+  // Give a class imported from the library what it grants at its current level and subclass.
   // If the library can't be reached, the next level up or class edit catches up.
   async function grantClassEntries(i) {
     const classId = getValues(`classes.${i}.library_class_id`)
@@ -1806,10 +1807,11 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     try {
       const [bundle] = (await api.post('/library/batch', { ids: [classId] })).data
       if (!bundle) return   // deleted from the library
-      const entries = (await api.post('/library/batch', { ids: (bundle.meta.entries || []).map(e => e.id) })).data
+      const entries = (await api.post('/library/batch', { ids: (bundle.entries || []).map(e => e.id) })).data
       const char  = getValues()
       const index = (char.classes || []).findIndex(c => c?.library_class_id === classId)
       if (index < 0) return
+      askSubclass(char.classes[index], bundle)
       const before = JSON.stringify(char.classes[index].library_granted || [])
       const plan = planGrants(char, index, bundle, new Map(entries.map(e => [e.id, e])))
       if (JSON.stringify(plan.classes[index].library_granted || []) === before) return
@@ -1821,6 +1823,34 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
       if (names.length) setImportNotice({ title, text: planSummary({ added: plan.added, skipped: 0 }), names })
     } catch {
       setImportNotice({ title: 'Class features not added', text: "Couldn't reach the content library. They will be added the next time you level up or edit this class.", names: [] })
+    }
+  }
+
+  // Ask for the subclass once the class reaches the level where it's chosen
+  function askSubclass(cls, bundle) {
+    const subs = subclassChoice(cls, bundle)
+    setSubclassPrompts(prev => {
+      const rest = prev.filter(p => p.classId !== bundle.id)
+      return subs ? [...rest, { classId: bundle.id, className: cls.name || bundle.name, level: bundle.data.subclass_level, subs }] : rest
+    })
+  }
+  // `answer`: 'choose' (the subclass `name`), 'later' (asked again at the next level up or class edit) or 'none' (not asked again)
+  function answerSubclass(answer, name) {
+    const { classId } = subclassPrompts[0]
+    setSubclassPrompts(prev => prev.slice(1))
+    const i = (getValues('classes') || []).findIndex(c => c?.library_class_id === classId)
+    if (i < 0) return
+    if (answer === 'none') setValue(`classes.${i}.library_no_subclass`, true, { shouldDirty: true })
+    if (answer === 'choose') {
+      setValue(`classes.${i}.subclass`, name, { shouldDirty: true })
+      grantClassEntries(i)
+    }
+  }
+  function handleImport(plan) {
+    applyImportPlan(plan)
+    for (const bundle of plan.imported_classes) {
+      const cls = plan.classes.find(c => c.library_class_id === bundle.id)
+      if (cls) askSubclass(cls, bundle)
     }
   }
 
@@ -3926,7 +3956,19 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
       </Modal>
 
       {/* Content library */}
-      {importerOpen && <Importer getCharacter={getValues} onImport={applyImportPlan} onClose={() => setImporterOpen(false)} />}
+      {importerOpen && <Importer getCharacter={getValues} onImport={handleImport} onClose={() => setImporterOpen(false)} />}
+      <Modal open={subclassPrompts.length > 0 && !importNotice} title={`Choose a subclass: ${subclassPrompts[0]?.className}`}>
+        <p className="mb-3">{subclassPrompts[0]?.className} chooses a subclass at level {subclassPrompts[0]?.level}.</p>
+        <div className="space-y-2 max-h-72 overflow-y-auto">
+          {subclassPrompts[0]?.subs.map(s => (
+            <button key={s.id} type="button" onClick={() => answerSubclass('choose', s.name)} className="btn btn-primary w-full justify-center">{s.name}</button>
+          ))}
+        </div>
+        <div className="flex gap-2 mt-3">
+          <button type="button" onClick={() => answerSubclass('later')} className="btn btn-secondary flex-1 justify-center">I'll decide later</button>
+          <button type="button" onClick={() => answerSubclass('none')} className="btn btn-secondary flex-1 justify-center">None of these</button>
+        </div>
+      </Modal>
       <Modal open={!!importNotice} title={importNotice?.title} onConfirm={() => setImportNotice(null)} confirmLabel="OK">
         <p>{importNotice?.text}</p>
         {importNotice?.names.length > 0 && <ul className="mt-2 list-disc ps-5 max-h-60 overflow-y-auto">{importNotice.names.map((n, k) => <li key={k}>{n}</li>)}</ul>}

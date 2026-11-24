@@ -16,20 +16,23 @@ export default function EntryPreview({ id, byId }) {
   }, [id])
   if (failed) return <p className="text-red-400 text-sm">Couldn't load this entry.</p>
   if (!entry) return <p className="text-stone-500 text-sm">Loading…</p>
-  const { kind, data: d, meta } = entry
+  const { kind, data: d } = entry
   const charges = d.has_charges ? `${d.charges_recharge === 'none' ? d.charges_current : d.charges_max}${d.charges_recharge ? ` (${d.charges_recharge === 'none' ? 'no recharge' : d.charges_recharge})` : ''}` : ''
 
   if (kind === 'race' || kind === 'class') {
-    const rows = (meta.entries || []).map(e => ({ ...e, row: byId.get(e.id) })).filter(e => e.row)
+    const rows = (entry.entries || []).map(e => ({ ...e, row: byId.get(e.id) })).filter(e => e.row)
     const levels = kind === 'class' ? [...new Set(rows.map(e => e.level))].sort((a, b) => a - b) : [null]
     return (
       <div className="text-stone-300 text-sm space-y-1">
         {kind === 'class' && <>
           <Line label="Hit die">{d.hit_die}</Line>
+          <Line label="Subclass at level">{d.subclass_level}</Line>
+          <Line label="Subclasses">{(entry.subs || []).map(s => s.name).join(', ')}</Line>
           <Line label="Spellcasting">{d.is_spellcaster ? `${ABILITY_SHORT[d.casting_ability] || ''}, ${d.spell_preparation === 'known' ? 'spells known' : 'prepares spells'}` : ''}</Line>
         </>}
+        {kind === 'race' && <Line label="Subraces">{(entry.subs || []).map(s => s.name).join(', ')}</Line>}
         {d.description && <Markdown text={d.description} />}
-        {rows.length === 0 && <p className="text-stone-500 italic">Empty bundle.</p>}
+        {rows.length === 0 && <p className="text-stone-500 italic">Nothing is tagged with it yet.</p>}
         {levels.map(lvl => (
           <p key={lvl ?? 'all'}>
             {lvl !== null && <span className="text-stone-500">Level {lvl}: </span>}

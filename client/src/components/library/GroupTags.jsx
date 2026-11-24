@@ -16,9 +16,15 @@ export default function GroupTags({ label, values, groups, onAdd, onChange, with
     type('')
   }
   return (
-    <div>
+    <div className="w-60 max-w-full">
       <span className="label text-xs">{label}</span>
-      <div className="flex flex-wrap items-center gap-1">
+      <input value={text} list={listId} aria-label={label} placeholder={placeholder} className={`input w-full py-1 text-sm ${error ? 'border-red-600' : ''}`}
+        onChange={e => type(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add() } }}
+        onBlur={add} />
+      <datalist id={listId}>{groups.map(g => <option key={g.ref} value={g.label} />)}</datalist>
+      {error && <p className="text-red-400 text-xs">{error}</p>}
+      <div className="flex flex-wrap items-center gap-1 mt-1 empty:hidden">
         {values.map(v => {
           const g = byRef.get(String(v.ref))
           const name = g?.label || '(deleted)'
@@ -39,13 +45,7 @@ export default function GroupTags({ label, values, groups, onAdd, onChange, with
             </span>
           )
         })}
-        <input value={text} list={listId} aria-label={label} placeholder={placeholder} className={`input !w-40 py-1 text-sm ${error ? 'border-red-600' : ''}`}
-          onChange={e => type(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add() } }}
-          onBlur={add} />
-        <datalist id={listId}>{groups.map(g => <option key={g.ref} value={g.label} />)}</datalist>
       </div>
-      {error && <p className="text-red-400 text-xs">{error}</p>}
     </div>
   )
 }

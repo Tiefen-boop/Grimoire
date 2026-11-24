@@ -14,9 +14,14 @@ export default function TagInput({ label, values, onChange, suggestions = [] }) 
     setText('')
   }
   return (
-    <div>
+    <div className="w-40 max-w-full">
       <span className="label text-xs">{label}</span>
-      <div className="flex flex-wrap items-center gap-1">
+      <input value={text} list={listId} aria-label={label} placeholder="Add…" className="input w-full py-1 text-sm"
+        onChange={e => e.target.value.includes(',') ? add(e.target.value) : setText(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(text) } }}
+        onBlur={() => add(text)} />
+      <datalist id={listId}>{suggestions.map(s => <option key={s} value={s} />)}</datalist>
+      <div className="flex flex-wrap items-center gap-1 mt-1 empty:hidden">
         {values.map(v => (
           <span key={v} className="inline-flex items-center gap-1 text-xs bg-stone-700 text-stone-300 px-2 py-0.5 rounded">
             {v}
@@ -25,11 +30,6 @@ export default function TagInput({ label, values, onChange, suggestions = [] }) 
             </button>
           </span>
         ))}
-        <input value={text} list={listId} aria-label={label} placeholder="Add…" className="input !w-32 py-1 text-sm"
-          onChange={e => e.target.value.includes(',') ? add(e.target.value) : setText(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(text) } }}
-          onBlur={() => add(text)} />
-        <datalist id={listId}>{suggestions.map(s => <option key={s} value={s} />)}</datalist>
       </div>
     </div>
   )

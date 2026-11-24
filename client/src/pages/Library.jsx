@@ -110,7 +110,7 @@ export default function Library() {
         </>
       )}
 
-      {editing && <EntryEditor key={editing.id ?? 'new'} entry={editing} entries={entries} sources={sources} onSaved={saved} onClose={() => setEditing(null)} />}
+      {editing && <EntryEditor key={editing.id ?? 'new'} entry={editing} entries={entries} sources={sources} onSaved={saved} onChanged={load} onClose={() => setEditing(null)} />}
       <Modal open={!!deleting} title={`Delete ${deleting ? entryLabel(deleting) : ''}?`} danger confirmLabel="Delete" onConfirm={confirmDelete} onCancel={() => setDeleting(null)}>
         {isGroup(deleting)
           ? <>Its tag will be taken off everything that has it{deleting.subs?.length > 0 && <>, and these will be deleted too: <b>{deleting.subs.map(s => s.name).join(', ')}</b></>}. The features and spells themselves stay. </>

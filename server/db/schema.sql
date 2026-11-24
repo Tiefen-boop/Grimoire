@@ -190,8 +190,8 @@ CREATE TABLE IF NOT EXISTS library_entries (
   name TEXT NOT NULL,
   source_id INTEGER REFERENCES library_sources(id) ON DELETE SET NULL,
   -- JSON object. Features: {races: [id], classes: [{id, level}], backgrounds, feat}, spells: {classes: [id], grants: [{id, level}]},
-  -- items: {rarity}. The ids are race/class entries; those (subraces/subclasses have a parent) are {parent, order?},
-  -- and contain whatever is tagged with them.
+  -- items: {rarity}. The ids are race/class entries; those (subraces/subclasses have a parent) are {parent, order?, exclude?} (a subclass's order is in its class's)
+  -- and contain whatever is tagged with them. exclude: base race features that a subrace doesn't get.
   meta TEXT NOT NULL DEFAULT '{}',
   -- The entry as stored on a sheet (feature/item/spell), or class settings (hit die, casting, subclass level). JSON object.
   data TEXT NOT NULL DEFAULT '{}'

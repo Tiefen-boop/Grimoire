@@ -22,11 +22,12 @@ const defaults = {
   item:    () => ({ data: mkItem('weapon'),   meta: { rarity: '' } }),
   spell:   () => ({ data: mkSpell(0),         meta: { classes: [], grants: [] } }),
   race:    () => ({ data: { name: '', description: '' }, meta: { parent: null, order: [] } }),
-  class:   () => ({ data: mkClass(),          meta: { parent: null } }),
+  class:   () => ({ data: mkClass(),          meta: { parent: null, order: [] } }),
 }
 
 // Add/edit window for one library entry. `entry` is the full entry, or { kind } (optionally with data/meta) for a new one.
-export default function EntryEditor({ entry, entries, sources, onSaved, onClose }) {
+// `onChanged` reloads the library after a change that was saved right away (a race's/class's features).
+export default function EntryEditor({ entry, entries, sources, onSaved, onChanged, onClose }) {
   const { kind } = entry
   const base = defaults[kind]()
   const { register, watch, setValue, getValues, reset, formState: { isDirty } } = useForm({ defaultValues: { data: { ...base.data, ...entry.data } } })
@@ -37,7 +38,11 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
   const [error, setError]       = useState('')
   const [busy, setBusy]         = useState(false)
   const [discard, setDiscard]   = useState(false)
+  // Races/classes: the group as last read, and its features in the order shown
+  const [group, setGroup]       = useState(entry)
   const [contents, setContents] = useState(entry.entries || [])
+  const [subEntry, setSubEntry] = useState(null)   // feature/spell of this race/class being added or edited
+  const [removing, setRemoving] = useState(null)   // { row, it }
   const data = watch('data')
   const setMeta = patch => { setTouched(true); setMetaState(m => ({ ...m, ...patch })) }
   const one = LIBRARY_KINDS.find(k => k.kind === kind).one
@@ -153,6 +158,33 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
     }
   }
 
+  // ── A race's/class's features: these changes are saved right away ──
+  async function refreshGroup() {
+    const { data: fresh } = await api.get(`/library/${entry.id}`)
+    setGroup(fresh)
+    // Keeps an order that wasn't saved yet; new features go last
+    setContents(prev => {
+      const rank = it => { const i = prev.findIndex(p => p.id === it.id && (kind === 'race' || p.group === it.group)); return i < 0 ? prev.length : i }
+      return [...fresh.entries].sort((a, b) => (kind === 'class' ? a.level - b.level : 0) || rank(a) - rank(b))
+    })
+    await onChanged?.()
+  }
+  async function changeContents(fn) {
+    setError('')
+    try { await fn(); await refreshGroup() } catch (err) { setError(err.response?.data?.error || "Couldn't reach the server.") }
+  }
+  function addFeature() {
+    const tag = kind === 'race' ? { races: [entry.id] } : { classes: [{ id: entry.id, level: group.parent_name ? parseInt(entries.find(e => e.id === meta.parent)?.subclass_level) || 1 : 1 }] }
+    setSubEntry({ kind: 'feature', source_id: sourceId || null, meta: tag })
+  }
+  const editFeature = id => changeContents(async () => setSubEntry((await api.get(`/library/${id}`)).data))
+  function removeFeature() {
+    const { row, it } = removing
+    setRemoving(null)
+    // A class also lists its subclasses' features: those lose the subclass tag. A subrace drops what its base race gives.
+    changeContents(() => api.delete(`/library/${kind === 'class' ? it.group : entry.id}/contents/${row.id}`))
+  }
+
   const form = { register, watch, setValue }
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center sm:px-4 sm:py-6" role="dialog" aria-label={`${entry.id ? 'Edit' : 'New'} ${one}`}>
@@ -164,7 +196,7 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
         </div>
 
         <div className="overflow-y-auto px-4 py-3 space-y-3 min-h-0">
-          <div className="flex flex-wrap gap-3 items-end">
+          <div className="flex flex-wrap gap-3 items-start">
             <label>
               <span className="label text-xs">Source</span>
               <select value={sourceId} onChange={e => { setTouched(true); setSourceId(e.target.value) }} className="input !w-64">
@@ -199,11 +231,11 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
             </>}
           </div>
           {kind === 'feature' && <>
-            <div className="flex flex-wrap gap-x-5 gap-y-2 items-end">
+            <div className="flex flex-wrap gap-x-5 gap-y-2 items-start">
               {groupTags('classes', 'Classes', 'e.g. Fighter (Champion)')}
               {groupTags('races', 'Races', 'e.g. Elf (Wood)')}
               <TagInput label="Backgrounds" values={meta.backgrounds} onChange={v => setMeta({ backgrounds: v })} suggestions={suggestions('background')} />
-              <label className="flex items-center gap-1.5 text-sm text-stone-400 cursor-pointer select-none pb-1">
+              <label className="flex items-center gap-1.5 text-sm text-stone-400 cursor-pointer select-none sm:pt-7">
                 <input type="checkbox" checked={meta.feat} onChange={e => setMeta({ feat: e.target.checked })} className="accent-red-700 w-4 h-4" /> Feat
               </label>
             </div>
@@ -233,7 +265,11 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
             {kind === 'class' && !meta.parent && <ClassSettings data={data} onChange={patch => { for (const [k, v] of Object.entries(patch)) setValue(`data.${k}`, v, { shouldDirty: true }) }} />}
             <textarea dir="auto" {...register('data.description')} className="input w-full resize-none" rows={3} placeholder="Description (optional, supports markdown)" />
             <div className="text-right"><MarkdownHelpLink /></div>
-            {entry.id && <GroupContents kind={kind} items={contents} onChange={v => { setContents(v); setMeta({ order: v.map(it => it.id) }) }} entries={entries} sources={sources} />}
+            {entry.id ? (
+              <GroupContents group={group} items={contents} onChange={v => { setContents(v); setMeta({ order: v.map(it => it.id) }) }} entries={entries} sources={sources}
+                onAdd={addFeature} onEdit={editFeature} onRemove={(row, it) => setRemoving({ row, it })}
+                onRestore={row => changeContents(() => api.post(`/library/${entry.id}/contents/${row.id}`))} />
+            ) : <p className="text-xs text-stone-500">Features can be added once the {kind} is saved.</p>}
           </>}
         </div>
 
@@ -250,6 +286,14 @@ export default function EntryEditor({ entry, entries, sources, onSaved, onClose 
           {classPrompt.error && <p className="text-red-400 text-xs">{classPrompt.error}</p>}
         </div>}
       </Modal>
+      <Modal open={!!removing} title={`Remove ${removing?.row.name}?`} danger confirmLabel="Remove" onConfirm={removeFeature} onCancel={() => setRemoving(null)}>
+        {removing && <>It will no longer be part of <b>{kind === 'class' && removing.it.subclass ? `${group.label} (${removing.it.subclass})` : group.label}</b>
+          {kind === 'race' && group.subs?.length > 0 && <>, or of its subraces that get it from {group.label}</>}. The {removing.row.kind} itself stays in the library, and so do its other tags.</>}
+      </Modal>
+      {subEntry && (
+        <EntryEditor key={subEntry.id ?? 'new'} entry={subEntry} entries={entries} sources={sources} onClose={() => setSubEntry(null)} onChanged={onChanged}
+          onSaved={() => { setSubEntry(null); changeContents(async () => {}) }} />
+      )}
       <Modal open={discard} title="Discard changes?" danger confirmLabel="Discard" cancelLabel="Keep editing" onConfirm={onClose} onCancel={() => setDiscard(false)}>
         Your changes to this {one} haven't been saved.
       </Modal>

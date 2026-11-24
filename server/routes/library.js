@@ -55,7 +55,7 @@ function createGroups(db, create, sourceId) {
       const data = { ...(isObject(g.data) ? g.data : {}), name }
       if (g.kind === 'class' && !parent) checkClassData(data)
       id = Number(db.prepare('INSERT INTO library_entries (kind, name, source_id, meta, data) VALUES (?, ?, ?, ?, ?)')
-        .run(g.kind, name, sourceId, JSON.stringify(g.kind === 'race' ? { parent, order: [] } : { parent }), JSON.stringify(data)).lastInsertRowid)
+        .run(g.kind, name, sourceId, JSON.stringify(g.kind === 'race' ? { parent, order: [], exclude: [] } : { parent }), JSON.stringify(data)).lastInsertRowid)
     }
     ids.set(String(g.key), id)
   }
@@ -91,7 +91,8 @@ function cleanMeta(db, kind, meta, resolve, old) {
     default: {
       // A group's parent never changes
       const parent = old ? parse(old.meta).parent || null : checkParent(db, kind, parseInt(m.parent) || null)
-      return kind === 'race' ? { parent, order: idList(m.order) } : { parent }
+      return kind === 'race' ? { parent, order: idList(m.order), exclude: old ? parse(old.meta).exclude || [] : [] }
+        : parent ? { parent } : { parent, order: idList(m.order) }
     }
   }
 }
@@ -123,13 +124,13 @@ function tagIndex(db) {
   const rows = db.prepare("SELECT id, kind, name, meta FROM library_entries WHERE kind <> 'item'").all().map(r => ({ ...r, meta: parse(r.meta) }))
   const groups = new Map(rows.filter(r => isGroup(r.kind)).map(r => [r.id, r]))
   const children = new Map()   // parent id → its subraces/subclasses
-  const tagged   = new Map()   // group id → [{ row, level }]
+  const tagged   = new Map()   // group id → [{ row, level }] (no level: a choice)
   const push = (map, key, v) => map.has(key) ? map.get(key).push(v) : map.set(key, [v])
   for (const g of groups.values()) if (g.meta.parent) push(children, g.meta.parent, g)
   for (const row of rows) {
     if (row.kind === 'feature') {
       for (const id of row.meta.races || [])  push(tagged, id, { row })
-      for (const t of row.meta.classes || []) if (t.level) push(tagged, t.id, { row, level: t.level })
+      for (const t of row.meta.classes || []) push(tagged, t.id, { row, level: t.level })
     }
     if (row.kind === 'spell') for (const t of row.meta.grants || []) push(tagged, t.id, { row, level: t.level })
   }
@@ -138,21 +139,31 @@ function tagIndex(db) {
   // "Elf", "Elf (Wood)"
   const label   = g => { const p = parentOf(g); return p ? `${p.name} (${g.name})` : g.name }
 
+  // A subrace can drop features of its base race
+  const excludes = (g, id) => (g.meta.exclude || []).includes(id)
   // A race's features in import order: its saved order, then untouched ones (the base race's first)
   function raceContents(g) {
     const parent = parentOf(g)
     const own  = (tagged.get(g.id) || []).map(t => t.row)
-    const base = (parent ? tagged.get(parent.id) || [] : []).map(t => t.row).filter(r => !own.includes(r))
+    const inherited = (parent ? tagged.get(parent.id) || [] : []).map(t => t.row).filter(r => !own.includes(r))
+    const base = inherited.filter(r => !excludes(g, r.id))
     const sort = (list, order = []) => {
       const rank = r => { const i = order.indexOf(r.id); return i < 0 ? order.length : i }
       return [...list].sort((a, b) => rank(a) - rank(b))
     }
     const untouched = [...sort(base.sort(byName), parent?.meta.order), ...own.sort(byName)]
-    return sort(untouched, g.meta.order).map(r => ({ id: r.id }))
+    return {
+      entries:  sort(untouched, g.meta.order).map(r => ({ id: r.id, group: own.includes(r) ? g.id : parent.id })),
+      excluded: inherited.filter(r => excludes(g, r.id)).map(r => ({ id: r.id })),
+    }
   }
+  // `group` is the class or subclass that the tag is of. Choices aren't granted by themselves.
   function classContents(g) {
-    const of = (group, subclass) => (tagged.get(group.id) || []).map(t => ({ id: t.row.id, level: t.level, subclass }))
-    return [...of(g, ''), ...subsOf(g.id).flatMap(s => of(s, s.name))].sort((a, b) => a.level - b.level)
+    const order = (parentOf(g) || g).meta.order || []
+    const rank  = e => { const i = order.indexOf(e.id); return i < 0 ? order.length : i }
+    const all = [g, ...subsOf(g.id)].flatMap(x => (tagged.get(x.id) || [])
+      .map(t => ({ id: t.row.id, level: t.level, subclass: x === g ? '' : x.name, group: x.id })))
+    return { entries: all.filter(e => e.level).sort((a, b) => a.level - b.level || rank(a) - rank(b)), choices: all.filter(e => !e.level) }
   }
 
   // Adds what the tags mean to an entry that is sent to the client
@@ -162,18 +173,20 @@ function tagIndex(db) {
       const g = groups.get(entry.id)
       const subs = subsOf(g.id).map(s => ({ id: s.id, name: s.name }))
       const parent = parentOf(g)
-      return { ...entry, label: label(g), parent_name: parent?.name || '', subs,
-        entries: g.kind === 'race' ? raceContents(g) : parent ? (tagged.get(g.id) || []).map(t => ({ id: t.row.id, level: t.level, subclass: '' })).sort((a, b) => a.level - b.level) : classContents(g) }
+      return { ...entry, label: label(g), parent_name: parent?.name || '', subs, ...(g.kind === 'race' ? raceContents(g) : classContents(g)) }
     }
     if (entry.kind === 'feature') {
       const races   = (m.races || []).map(id => groups.get(id)).filter(Boolean)
       const classes = (m.classes || []).map(t => groups.get(t.id)).filter(Boolean)
       return { ...entry, tags: {
         // Filtering: a base race covers its subraces, and a subrace has its base race's features too
-        races:      [...new Set(races.flatMap(g => g.meta.parent ? [label(g), parentOf(g)?.name] : [g.name, ...subsOf(g.id).map(label)]))].filter(Boolean),
+        races:      [...new Set(races.flatMap(g => g.meta.parent ? [label(g), parentOf(g)?.name] : [g.name, ...subsOf(g.id).filter(s => !excludes(s, entry.id)).map(label)]))].filter(Boolean),
         classes:    [...new Set(classes.map(g => (parentOf(g) || g).name))],
         subclasses: [...new Set(classes.filter(g => g.meta.parent).map(g => g.name))],
-        shown:      [...classes, ...races].map(label),
+        shown:      [...classes, ...races].map(g => {
+          const without = g.kind === 'race' ? subsOf(g.id).filter(s => excludes(s, entry.id)).map(s => s.name) : []
+          return label(g) + (without.length ? ` (except ${without.join(', ')})` : '')
+        }),
         origin:     classes.length ? (classes.find(g => g.meta.parent) || classes[0]).name : races.length ? label(races[0]) : '',
       } }
     }
@@ -272,8 +285,53 @@ router.put('/:id', requireAdmin, handle((req, res, db) => {
     const e = readBody(db, req.body, row.kind, row)
     db.prepare('UPDATE library_entries SET name = ?, source_id = ?, meta = ?, data = ? WHERE id = ?')
       .run(e.name, e.sourceId, e.meta, e.data, row.id)
+    // A subclass's features are ordered among its class's: put them in the new order on the places they have there
+    const { parent } = parse(row.meta), order = idList(req.body.meta?.order)
+    if (row.kind === 'class' && parent && order.length) {
+      const meta = parse(db.prepare('SELECT meta FROM library_entries WHERE id = ?').pluck().get(parent))
+      const queue = [...order]
+      const placed = (meta.order || []).map(id => (order.includes(id) ? queue.shift() : id))
+      saveMeta(db, parent, { ...meta, order: [...placed, ...queue] })
+    }
   })()
   res.json({ id: row.id })
+}))
+
+// Take an entry out of a race/class: removes its tag, and for a subrace also drops it from what the base race passes on.
+// Other races/classes with the entry keep it. POST puts a dropped feature back.
+function contentsRow(req, db) {
+  const group = db.prepare('SELECT id, kind, meta FROM library_entries WHERE id = ?').get(req.params.id)
+  const entry = db.prepare('SELECT id, kind, meta FROM library_entries WHERE id = ?').get(req.params.entryId)
+  if (!group || !isGroup(group.kind) || !entry) return null
+  return { group: { ...group, meta: parse(group.meta) }, entry: { ...entry, meta: parse(entry.meta) } }
+}
+const saveMeta = (db, id, meta) => db.prepare('UPDATE library_entries SET meta = ? WHERE id = ?').run(JSON.stringify(meta), id)
+
+router.delete('/:id/contents/:entryId', requireAdmin, handle((req, res, db) => {
+  const found = db.transaction(() => {
+    const row = contentsRow(req, db)
+    if (!row) return false
+    const { group, entry } = row
+    const without = list => (list || []).filter(t => (isObject(t) ? t.id : t) !== group.id)
+    const meta = { ...entry.meta }
+    if (entry.kind === 'feature') { meta.races = without(meta.races); meta.classes = without(meta.classes) }
+    if (entry.kind === 'spell') meta.grants = without(meta.grants)
+    saveMeta(db, entry.id, meta)
+    if (group.kind === 'race' && group.meta.parent && (meta.races || []).includes(group.meta.parent)) {
+      saveMeta(db, group.id, { ...group.meta, exclude: [...new Set([...(group.meta.exclude || []), entry.id])] })
+    }
+    return true
+  })()
+  if (!found) return res.status(404).json({ error: 'Entry not found' })
+  res.json({ ok: true })
+}))
+
+router.post('/:id/contents/:entryId', requireAdmin, handle((req, res, db) => {
+  const row = contentsRow(req, db)
+  if (!row) return res.status(404).json({ error: 'Entry not found' })
+  const { group, entry } = row
+  saveMeta(db, group.id, { ...group.meta, exclude: (group.meta.exclude || []).filter(id => id !== entry.id) })
+  res.json({ ok: true })
 }))
 
 // Deleting a race/class also deletes its subraces/subclasses and takes their tags off features and spells.

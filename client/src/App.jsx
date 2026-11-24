@@ -8,6 +8,7 @@ import CharacterSheet from './pages/CharacterSheet'
 import Campaigns from './pages/Campaigns'
 import CampaignView from './pages/CampaignView'
 import Admin from './pages/Admin'
+import Library from './pages/Library'
 
 function Layout({ children }) {
   return (
@@ -32,6 +33,7 @@ export default function App() {
           <Route path="/characters/:id" element={<ProtectedRoute playersOnly><Layout><CharacterSheet /></Layout></ProtectedRoute>} />
           <Route path="/campaigns" element={<ProtectedRoute playersOnly><Layout><PlayerHome /></Layout></ProtectedRoute>} />
           <Route path="/campaigns/:id" element={<ProtectedRoute><Layout><CampaignView /></Layout></ProtectedRoute>} />
+          <Route path="/admin/library" element={<ProtectedRoute adminOnly><Layout><Library /></Layout></ProtectedRoute>} />
           <Route path="/admin" element={<ProtectedRoute adminOnly><Layout><Admin /></Layout></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

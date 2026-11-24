@@ -7,6 +7,7 @@ const authRoutes = require('./routes/auth')
 const userRoutes = require('./routes/users')
 const characterRoutes = require('./routes/characters')
 const campaignRoutes = require('./routes/campaigns')
+const libraryRoutes = require('./routes/library')
 
 const app = express()
 const PORT = process.env.PORT || 3000
@@ -18,6 +19,7 @@ app.use('/api/auth', authRoutes)
 app.use('/api/users', userRoutes)
 app.use('/api/characters', characterRoutes)
 app.use('/api/campaigns', campaignRoutes)
+app.use('/api/library', libraryRoutes)
 
 // Serve built React app in production
 const clientDist = path.join(__dirname, '../client/dist')

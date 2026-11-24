@@ -67,7 +67,8 @@ export default function Navbar() {
         <div className="hidden sm:flex items-center gap-1">
           {user?.role !== 'admin' && <NavLink to="/characters" className={linkClass}>Characters</NavLink>}
           <NavLink to="/campaigns" className={linkClass}>Campaigns</NavLink>
-          {user?.role === 'admin' && <NavLink to="/admin" className={linkClass}>Admin</NavLink>}
+          {user?.role === 'admin' && <NavLink to="/admin" end className={linkClass}>Admin</NavLink>}
+          {user?.role === 'admin' && <NavLink to="/admin/library" className={linkClass}>Library</NavLink>}
         </div>
 
         <div className="hidden sm:flex items-center gap-3">
@@ -101,7 +102,10 @@ export default function Navbar() {
           {user?.role !== 'admin' && <NavLink to="/characters" className={linkClass} onClick={() => setOpen(false)}>Characters</NavLink>}
           <NavLink to="/campaigns" className={linkClass} onClick={() => setOpen(false)}>Campaigns</NavLink>
           {user?.role === 'admin' && (
-            <NavLink to="/admin" className={linkClass} onClick={() => setOpen(false)}>Admin</NavLink>
+            <NavLink to="/admin" end className={linkClass} onClick={() => setOpen(false)}>Admin</NavLink>
+          )}
+          {user?.role === 'admin' && (
+            <NavLink to="/admin/library" className={linkClass} onClick={() => setOpen(false)}>Library</NavLink>
           )}
           <div className="pt-2 border-t border-stone-700 space-y-1">
             <div className="px-3 py-1 text-stone-400 text-sm">{user?.username}</div>

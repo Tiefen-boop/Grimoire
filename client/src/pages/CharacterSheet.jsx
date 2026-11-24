@@ -4,12 +4,16 @@ import { useForm, useFieldArray, useWatch } from 'react-hook-form'
 import api from '../api/client'
 import { useAuth } from '../contexts/AuthContext'
 import { PlusIcon, TrashIcon, ChevronDownIcon, PencilIcon, CheckIcon, SparklesIcon, XMarkIcon, CameraIcon, UserCircleIcon, ClockIcon, MoonIcon } from '@heroicons/react/24/outline'
-import Markdown, { MarkdownHelpLink } from '../components/Markdown'
+import Markdown from '../components/Markdown'
+import Importer from '../components/library/Importer'
+import { planGrants, planSummary } from '../utils/library'
 import EquipmentSection from '../components/EquipmentSection'
 import Modal from '../components/Modal'
 import { evalFormula, canonicalizeFormula } from '../utils/formulaEval'
 import { effectBonus, effectSources, applyEffects, sourcesTitle, armorState, bestAcBase, weaponEffects, addBonusToFormula } from '../utils/featureEffects'
-import EffectsEditor, { effectSummary } from '../components/EffectsEditor'
+import { effectSummary } from '../components/EffectsEditor'
+import FeatureFields, { mkFeature } from '../components/forms/FeatureFields'
+import SpellFields, { mkSpell, SPELL_SCHOOLS } from '../components/forms/SpellFields'
 
 // Description text rendered as markdown; each block gets its own dir="auto"
 // so RTL/LTR is detected per paragraph rather than for the whole text.
@@ -634,8 +638,6 @@ function NumberInput({ label, name, register, small }) {
   )
 }
 
-const SPELL_SCHOOLS = ['Abjuration','Conjuration','Divination','Enchantment','Evocation','Illusion','Necromancy','Transmutation']
-
 const SPELL_FILTERS_GENERAL = [
   { key: 'action',   label: 'Action',       accepts: (sp)      => /^(1 )?action$/i.test((sp.cast_time || '').trim()) },
   { key: 'bonus',    label: 'Bonus Action', accepts: (sp)      => /^(1 )?bonus action$/i.test((sp.cast_time || '').trim()) },
@@ -897,21 +899,6 @@ function AttacksSpellcastingBlock({ classIndex, className, castingAbility, spell
   )
 }
 
-function AutoResizeTextarea({ registerResult, className, style, ...props }) {
-  const { ref: rhfRef, ...rest } = registerResult
-  return (
-    <textarea
-      dir="auto"
-      {...rest}
-      {...props}
-      className={className}
-      style={{ ...style, overflow: 'hidden', resize: 'none' }}
-      ref={el => { rhfRef(el); if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px' } }}
-      onInput={e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 'px' }}
-    />
-  )
-}
-
 function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPreparation, control, register, watch, setValue, readOnly, watchedProfBonus, watchedAbilities }) {
   const { fields: spellFields, append: addSpell, remove: removeSpell, move: moveSpell } = useFieldArray({
     control, name: `classes.${classIndex}.spells`,
@@ -953,7 +940,7 @@ function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPrep
   }
   function addSpellAtLevel(lvl) {
     pendingNewSpell.current = true
-    addSpell({ level: lvl, name: '', cast_time: '', range: '', duration: '', school: '', ritual: false, concentration: false, comp_v: false, comp_s: false, comp_m: false, comp_m_text: '', prepared: false, description: '', higher_level: '' })
+    addSpell(mkSpell(lvl))
     setExpandedLevels(prev => new Set([...prev, lvl]))
   }
   const spellTouchMoveRef = useRef(null)
@@ -1152,83 +1139,24 @@ function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPrep
                       <div key={field.id} className={`transition duration-200 ${draggingSpellId === field.id ? 'scale-[1.03] shadow-2xl relative z-10 bg-stone-700 rounded-lg' : ''}`}>
                         {isEditingSpell && !readOnly ? (
                           <div className="px-3 py-2 space-y-2" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) stopEditSpell(field.id) }}>
-                            {/* Row 1: name (+ mobile trash), cast time, range + desktop action buttons */}
-                            <div className="flex gap-2 flex-wrap items-center">
-                              <div className="flex items-center gap-2 min-w-full sm:flex-1 sm:min-w-32">
-                                <input {...register(`classes.${classIndex}.spells.${i}.name`)} className="input flex-1" placeholder="Spell name" autoFocus={!sp.name} />
+                            <SpellFields path={`classes.${classIndex}.spells.${i}`} register={register} watch={watch}
+                              showPrepared={lvl > 0 && spellPreparation !== 'known'}
+                              mobileActions={
                                 <button type="button" onClick={() => removeSpellByIndex(field.id, i)}
                                   className="sm:hidden text-stone-500 hover:text-red-400 p-1.5 rounded hover:bg-stone-700 shrink-0">
                                   <TrashIcon className="w-4 h-4" />
                                 </button>
-                              </div>
-                              <div className="flex gap-2 min-w-full sm:contents">
-                                <input {...register(`classes.${classIndex}.spells.${i}.cast_time`)} className="input flex-1 sm:flex-none sm:w-36" placeholder="Cast time" />
-                                <input {...register(`classes.${classIndex}.spells.${i}.range`)} className="input flex-1 sm:flex-none sm:w-24" placeholder="Range" />
-                              </div>
-                              <button type="button" onClick={() => stopEditSpell(field.id)}
-                                className="hidden sm:flex text-green-400 hover:text-green-300 p-1.5 rounded hover:bg-stone-700 shrink-0">
-                                <CheckIcon className="w-4 h-4" />
-                              </button>
-                              <button type="button" onClick={() => removeSpellByIndex(field.id, i)}
-                                className="hidden sm:flex text-stone-500 hover:text-red-400 p-1.5 rounded hover:bg-stone-700 shrink-0">
-                                <TrashIcon className="w-4 h-4" />
-                              </button>
-                            </div>
-                            {/* Row 2: school, duration, prepared, ritual */}
-                            <div className="flex gap-2 flex-wrap items-center">
-                              <div className="flex gap-2 min-w-full sm:contents">
-                                <select {...register(`classes.${classIndex}.spells.${i}.school`)} className="input flex-1 sm:flex-none sm:w-40">
-                                  <option value="">— School —</option>
-                                  {SPELL_SCHOOLS.map(s => <option key={s} value={s}>{s}</option>)}
-                                </select>
-                                <input {...register(`classes.${classIndex}.spells.${i}.duration`)} className="input flex-1 sm:flex-none sm:w-36" placeholder="Duration" />
-                              </div>
-                              {lvl > 0 && spellPreparation !== 'known' && (
-                                <label className="flex items-center gap-1 text-xs text-stone-400 shrink-0 cursor-pointer">
-                                  <input type="checkbox" {...register(`classes.${classIndex}.spells.${i}.prepared`)} className="accent-red-700" />
-                                  Prepared
-                                </label>
-                              )}
-                              <label className="flex items-center gap-1 text-xs text-stone-400 shrink-0 cursor-pointer">
-                                <input type="checkbox" {...register(`classes.${classIndex}.spells.${i}.ritual`)} className="accent-stone-500" />
-                                Ritual
-                              </label>
-                              <label className="flex items-center gap-1 text-xs text-stone-400 shrink-0 cursor-pointer">
-                                <input type="checkbox" {...register(`classes.${classIndex}.spells.${i}.concentration`)} className="accent-violet-500" />
-                                Concentration
-                              </label>
-                            </div>
-                            {/* Row 3: components */}
-                            <div className="flex gap-3 flex-wrap items-center">
-                              <span className="text-xs text-stone-400">Components:</span>
-                              {['V','S','M'].map(comp => (
-                                <label key={comp} className="flex items-center gap-1 text-xs text-stone-400 cursor-pointer">
-                                  <input type="checkbox" {...register(`classes.${classIndex}.spells.${i}.comp_${comp.toLowerCase()}`)} className="accent-stone-500" />
-                                  {comp}
-                                </label>
-                              ))}
-                              {sp.comp_m && (
-                                <input {...register(`classes.${classIndex}.spells.${i}.comp_m_text`)} className="input flex-1 min-w-40 text-sm" placeholder="Material components" />
-                              )}
-                            </div>
-                            {/* Row 4: description */}
-                            <AutoResizeTextarea
-                              registerResult={register(`classes.${classIndex}.spells.${i}.description`)}
-                              className="input w-full text-sm"
-                              placeholder="Description (optional, supports markdown)"
-                              style={{ whiteSpace: 'pre-wrap', minHeight: '3rem' }}
-                            />
-                            <div className="text-right"><MarkdownHelpLink /></div>
-                            {/* Row 5: higher level */}
-                            <div>
-                              <label className="label text-xs mb-1">Using a Higher-Level Spell Slot</label>
-                              <AutoResizeTextarea
-                                registerResult={register(`classes.${classIndex}.spells.${i}.higher_level`)}
-                                className="input w-full text-sm"
-                                placeholder="Effect when cast at a higher level (optional)"
-                                style={{ whiteSpace: 'pre-wrap', minHeight: '2.5rem' }}
-                              />
-                            </div>
+                              }
+                              actions={<>
+                                <button type="button" onClick={() => stopEditSpell(field.id)}
+                                  className="hidden sm:flex text-green-400 hover:text-green-300 p-1.5 rounded hover:bg-stone-700 shrink-0">
+                                  <CheckIcon className="w-4 h-4" />
+                                </button>
+                                <button type="button" onClick={() => removeSpellByIndex(field.id, i)}
+                                  className="hidden sm:flex text-stone-500 hover:text-red-400 p-1.5 rounded hover:bg-stone-700 shrink-0">
+                                  <TrashIcon className="w-4 h-4" />
+                                </button>
+                              </>} />
                             <button type="button" onClick={() => stopEditSpell(field.id)}
                               className="sm:hidden w-full py-2 rounded-lg bg-red-800 hover:bg-red-700 text-white font-semibold text-sm">
                               Save
@@ -1562,7 +1490,7 @@ export default function CharacterSheet() {
   const isNew = !id
   const campaignId = location.state?.campaignId ?? null
 
-  const { register, control, handleSubmit, watch, reset, setValue, formState: { isDirty, isSubmitting } } = useForm({
+  const { register, control, handleSubmit, watch, reset, setValue, getValues, formState: { isDirty, isSubmitting } } = useForm({
     defaultValues: {
       name: '', race: '', background: '', alignment: '', experience_points: 0,
       classes: [],
@@ -1599,6 +1527,9 @@ export default function CharacterSheet() {
   const [showJsonModal,  setShowJsonModal]  = useState(false)
   const [jsonCopied,     setJsonCopied]     = useState(false)
   const [pdfGenerating,  setPdfGenerating]  = useState(false)
+  const [importerOpen,   setImporterOpen]   = useState(false)
+  const [importNotice,   setImportNotice]   = useState(null)  // { title, text } after automatic class grants
+  const [classSubclasses, setClassSubclasses] = useState({})  // library class id → subclass names in its bundle
   const [campaignChars, setCampaignChars] = useState([])
   const [equipmentHasEditing, setEquipmentHasEditing] = useState(false)
   const [tempHpDisplayStr, setTempHpDisplayStr] = useState('')
@@ -1797,6 +1728,10 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     const i = classFields.findIndex(f => f.id === fieldId)
     classPreEditRef.current[fieldId] = { level: allClasses[i]?.level || 0, hit_die: allClasses[i]?.hit_die || '' }
     setEditingClasses(prev => new Set([...prev, fieldId]))
+    const libId = allClasses[i]?.library_class_id
+    if (libId) api.get(`/library/${libId}`)
+      .then(r => setClassSubclasses(prev => ({ ...prev, [libId]: [...new Set((r.data.meta.entries || []).map(e => e.subclass).filter(Boolean))].sort() })))
+      .catch(() => {})
   }
   function stopEditClass(fieldId) {
     const i = classFields.findIndex(f => f.id === fieldId)
@@ -1823,6 +1758,7 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     const delta = hitDiceDelta(computeHitDice([pre]), computeHitDice([{ level: cls?.level || 0, hit_die: cls?.hit_die || '' }]))
     if (delta) setValue('hit_dice_remaining', addHitDiceStr(watch('hit_dice_remaining') || '', delta), { shouldDirty: true })
     setEditingClasses(prev => { const n = new Set(prev); n.delete(fieldId); return n })
+    grantClassEntries(i)
   }
   function handleRemoveClass(i) {
     const cls = allClasses[i] || {}
@@ -1838,6 +1774,56 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     removeClass(i)
     setDeleteClassModal(null)
   }
+  // ── Content library ──
+  // Write an import/grant plan (utils/library.js) into the form
+  function applyImportPlan(plan) {
+    const cur = getValues()
+    const opts = { shouldDirty: true }
+    const newFeatures = plan.features_list.slice((cur.features_list || []).length)
+    if (newFeatures.length) addFeature(newFeatures, { shouldFocus: false })
+    if (plan.equipment.length !== (cur.equipment || []).length) setValue('equipment', plan.equipment, opts)
+    if (plan.race !== (cur.race || '')) setValue('race', plan.race, opts)
+    plan.classes.forEach((cls, i) => {
+      const old = cur.classes?.[i]
+      if (!old) {
+        addClass(cls, { shouldFocus: false })
+        const die = parseHitDie(cls.hit_die)
+        if (die) setValue('hit_dice_remaining', addHitDiceStr(watch('hit_dice_remaining') || '', `${die.count}d${die.size}`), opts)
+        setValue('experience_points', 0, opts)
+        return
+      }
+      if (cls.spells.length !== (old.spells || []).length) setValue(`classes.${i}.spells`, cls.spells, opts)
+      if (cls.library_class_id !== old.library_class_id) setValue(`classes.${i}.library_class_id`, cls.library_class_id, opts)
+      if (JSON.stringify(cls.library_granted) !== JSON.stringify(old.library_granted)) setValue(`classes.${i}.library_granted`, cls.library_granted, opts)
+    })
+  }
+
+  // Give a class imported from the library what its bundle grants at its current level and subclass.
+  // If the library can't be reached, the next level up or class edit catches up.
+  async function grantClassEntries(i) {
+    const classId = getValues(`classes.${i}.library_class_id`)
+    if (!classId) return
+    try {
+      const [bundle] = (await api.post('/library/batch', { ids: [classId] })).data
+      if (!bundle) return   // deleted from the library
+      const entries = (await api.post('/library/batch', { ids: (bundle.meta.entries || []).map(e => e.id) })).data
+      const char  = getValues()
+      const index = (char.classes || []).findIndex(c => c?.library_class_id === classId)
+      if (index < 0) return
+      const before = JSON.stringify(char.classes[index].library_granted || [])
+      const plan = planGrants(char, index, bundle, new Map(entries.map(e => [e.id, e])))
+      if (JSON.stringify(plan.classes[index].library_granted || []) === before) return
+      // Read before applying: the form's values may be updated in place
+      const cls   = char.classes[index]
+      const title = `${cls.name} level ${cls.level}`
+      const names = [...plan.features_list.slice((char.features_list || []).length), ...plan.classes[index].spells.slice((cls.spells || []).length)].map(x => x.name)
+      applyImportPlan(plan)
+      if (names.length) setImportNotice({ title, text: planSummary({ added: plan.added, skipped: 0 }), names })
+    } catch {
+      setImportNotice({ title: 'Class features not added', text: "Couldn't reach the content library. They will be added the next time you level up or edit this class.", names: [] })
+    }
+  }
+
   function handleLevelUp(i) {
     setLevelUpModal({ index: i, className: allClasses[i]?.name || 'this class', roll: '', error: false })
   }
@@ -1871,6 +1857,7 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     setValue(`classes.${i}.level`, curr + 1, { shouldDirty: true })
     setValue('experience_points', 0, { shouldDirty: true })
     setLevelUpModal(null)
+    grantClassEntries(i)
   }
 
   function handleConditionToggle(conditionName) {
@@ -2661,7 +2648,8 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
                     <div className="p-2 space-y-2">
                       <div className="flex gap-2 flex-wrap items-center">
                         <input {...register(`classes.${i}.name`)} className={`input flex-1 min-w-28 ${classErrors[field.id] && !cls.name ? 'border-red-600' : ''}`} placeholder="Class name" autoFocus={!cls.name} />
-                        <input {...register(`classes.${i}.subclass`)} className="input flex-1 min-w-28" placeholder="Subclass (optional)" />
+                        <input {...register(`classes.${i}.subclass`)} className="input flex-1 min-w-28" placeholder="Subclass (optional)" list={`subclasses-${field.id}`} />
+                        <datalist id={`subclasses-${field.id}`}>{(classSubclasses[cls.library_class_id] || []).map(s => <option key={s} value={s} />)}</datalist>
                         <input type="number" min={1} max={20} {...register(`classes.${i}.level`, { valueAsNumber: true })} className="input w-16" placeholder="Lvl" />
                         <select {...register(`classes.${i}.hit_die`)} className={`input w-20 ${classErrors[field.id] && !cls.hit_die ? 'border-red-600' : ''}`}>
                           <option value="">HD</option>
@@ -3552,71 +3540,17 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
               <div key={field.id} className={`bg-stone-800 border rounded-lg overflow-hidden transition duration-200 ${draggingFeatureId === field.id ? 'scale-[1.03] shadow-2xl border-stone-400 relative z-10' : 'border-stone-700'}`}>
                 {isEditing && !readOnly ? (
                   <div className="p-2 space-y-2" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) stopEditFeature(field.id) }}>
-                    {/* Name + Source + action buttons */}
-                    <div className="flex gap-2 flex-wrap items-center">
-                      <input {...register(`features_list.${i}.name`)} className="input flex-1 min-w-32" placeholder="Feature name" autoFocus={!featName} />
-                      <input {...register(`features_list.${i}.source`)} className="input w-36" placeholder="Source (e.g. Fighter 2)" />
-                      <button type="button" onClick={() => stopEditFeature(field.id)}
-                        className="text-green-400 hover:text-green-300 p-1.5 rounded hover:bg-stone-700 shrink-0" title="Done editing">
-                        <CheckIcon className="w-4 h-4" />
-                      </button>
-                      <button type="button" onClick={() => handleRemoveFeature(i)}
-                        className="text-stone-500 hover:text-red-400 p-1.5 rounded hover:bg-stone-700 shrink-0">
-                        <TrashIcon className="w-4 h-4" />
-                      </button>
-                    </div>
-                    {/* Charges */}
-                    <div className="flex items-center gap-3 flex-wrap">
-                      <label className="flex items-center gap-1.5 text-sm text-stone-400 cursor-pointer select-none">
-                        <input type="checkbox" {...register(`features_list.${i}.has_charges`)} className="accent-red-700 w-4 h-4" />
-                        Has charges
-                      </label>
-                      <label className="flex items-center gap-1.5 text-sm text-stone-400 cursor-pointer select-none"
-                        title="Adds an On/Off switch; its effects only apply while it's on (e.g. artificer infusions)">
-                        <input type="checkbox" {...register(`features_list.${i}.togglable`)} className="accent-red-700 w-4 h-4" />
-                        Can be toggled on/off
-                      </label>
-                      {featHasCharges && (
-                        <>
-                          <div className="flex items-center gap-1 text-stone-400 text-sm">
-                            <input type="number" min={0}
-                              {...register(`features_list.${i}.charges_current`, {
-                                valueAsNumber: true,
-                                onChange: e => {
-                                  const max = parseInt(watch(`features_list.${i}.charges_max`)) || 0
-                                  const val = parseInt(e.target.value) || 0
-                                  if (val > max) setValue(`features_list.${i}.charges_current`, max, { shouldDirty: true })
-                                }
-                              })}
-                              className="input w-16 text-center" placeholder="0" />
-                            <span>/</span>
-                            <input type="number" min={1}
-                              {...register(`features_list.${i}.charges_max`, {
-                                valueAsNumber: true,
-                                onChange: e => {
-                                  const max = parseInt(e.target.value) || 0
-                                  const cur = parseInt(watch(`features_list.${i}.charges_current`)) || 0
-                                  if (cur > max) setValue(`features_list.${i}.charges_current`, max, { shouldDirty: true })
-                                }
-                              })}
-                              className="input w-16 text-center" placeholder="1" />
-                          </div>
-                          <select {...register(`features_list.${i}.charges_recharge`)} className="input w-36">
-                            <option value="">— recharge —</option>
-                            <option value="short">Short Rest</option>
-                            <option value="long">Long Rest</option>
-                          </select>
-                        </>
-                      )}
-                    </div>
-                    {/* Description */}
-                    <textarea dir="auto" {...register(`features_list.${i}.description`)} className="input w-full resize-none md:min-h-[16rem]"
-                      rows={3} placeholder="Description (optional, supports markdown)" style={{ whiteSpace: 'pre-wrap' }} />
-                    <div className="text-right"><MarkdownHelpLink /></div>
-                    <EffectsEditor
-                      effects={featEffects}
-                      onChange={next => setValue(`features_list.${i}.effects`, next, { shouldDirty: true })}
-                      charStats={charStats} />
+                    <FeatureFields path={`features_list.${i}`} register={register} watch={watch} setValue={setValue} charStats={charStats}
+                      actions={<>
+                        <button type="button" onClick={() => stopEditFeature(field.id)}
+                          className="text-green-400 hover:text-green-300 p-1.5 rounded hover:bg-stone-700 shrink-0" title="Done editing">
+                          <CheckIcon className="w-4 h-4" />
+                        </button>
+                        <button type="button" onClick={() => handleRemoveFeature(i)}
+                          className="text-stone-500 hover:text-red-400 p-1.5 rounded hover:bg-stone-700 shrink-0">
+                          <TrashIcon className="w-4 h-4" />
+                        </button>
+                      </>} />
                   </div>
                 ) : (
                   <div
@@ -3721,7 +3655,7 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
           })}
         </div>
         {!readOnly && (
-          <button type="button" onClick={() => { pendingNewFeature.current = true; addFeature({ name: '', source: '', description: '', has_charges: false, charges_current: 1, charges_max: 1, charges_recharge: '', togglable: false, active: false, effects: [] }) }}
+          <button type="button" onClick={() => { pendingNewFeature.current = true; addFeature(mkFeature()) }}
             className="btn btn-secondary btn-sm">
             <PlusIcon className="w-4 h-4 mr-1" /> Add Feature
           </button>
@@ -3991,6 +3925,13 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
         })()}
       </Modal>
 
+      {/* Content library */}
+      {importerOpen && <Importer getCharacter={getValues} onImport={applyImportPlan} onClose={() => setImporterOpen(false)} />}
+      <Modal open={!!importNotice} title={importNotice?.title} onConfirm={() => setImportNotice(null)} confirmLabel="OK">
+        <p>{importNotice?.text}</p>
+        {importNotice?.names.length > 0 && <ul className="mt-2 list-disc ps-5 max-h-60 overflow-y-auto">{importNotice.names.map((n, k) => <li key={k}>{n}</li>)}</ul>}
+      </Modal>
+
       {/* PDF export handler (no modal needed — triggers download directly) */}
       {/* Button below calls handleDownloadPDF */}
 
@@ -4161,6 +4102,15 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
       {/* Save button at bottom too */}
       <div className="flex justify-end gap-2 mt-2 flex-wrap">
         {error && <span className="text-red-400 text-sm self-center">{error}</span>}
+        {!readOnly && (
+          <button type="button" onClick={() => {
+            if (editingFeatures.size || editingClasses.size || equipmentHasEditing) {
+              setImportNotice({ title: 'Finish editing first', text: 'Close the feature, item or class you are editing, then open the importer.', names: [] })
+            } else setImporterOpen(true)
+          }} className="btn btn-secondary">
+            Open importer
+          </button>
+        )}
         <button type="button" onClick={handleDownloadPDF} disabled={pdfGenerating}
           className="btn btn-secondary">
           {pdfGenerating ? 'Generating…' : 'To PDF'}

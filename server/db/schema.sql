@@ -177,6 +177,26 @@ CREATE TABLE IF NOT EXISTS campaign_characters (
   UNIQUE(campaign_id, character_id)
 );
 
+-- Content library (filled by admins, imported into character sheets as copies)
+CREATE TABLE IF NOT EXISTS library_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,                       -- full name, e.g. 2014 Player's Handbook
+  tag TEXT NOT NULL UNIQUE COLLATE NOCASE   -- short tag, e.g. PHB'14
+);
+
+CREATE TABLE IF NOT EXISTS library_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('feature', 'item', 'spell', 'race', 'class')),
+  name TEXT NOT NULL,
+  source_id INTEGER REFERENCES library_sources(id) ON DELETE SET NULL,
+  -- Filter tags (feature: races/backgrounds/classes/subclasses/feat, item: rarity, spell: classes),
+  -- or the bundle contents (race: [{id}], class: [{id, level, subclass}]). JSON object.
+  meta TEXT NOT NULL DEFAULT '{}',
+  -- The entry as stored on a sheet (feature/item/spell), or class settings (hit die, casting). JSON object.
+  data TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS library_entries_kind ON library_entries(kind);
+
 CREATE TRIGGER IF NOT EXISTS characters_updated_at
   AFTER UPDATE ON characters
   BEGIN

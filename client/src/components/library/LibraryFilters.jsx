@@ -47,11 +47,12 @@ export function SourceTag({ source }) {
 // Short description of an entry for list rows
 export function entryDetails(e) {
   const m = e.meta || {}
-  if (e.kind === 'feature') return [...(e.tags?.shown || []), ...(m.backgrounds || []), ...(m.feat ? ['Feat'] : [])].join(', ')
+  if (e.kind === 'feature') return [...(e.tags?.shown || []), ...(m.feat ? ['Feat'] : [])].join(', ')
   if (e.kind === 'item')    return [itemTypeLabel(e.type), m.rarity].filter(Boolean).join(' · ')
   if (e.kind === 'spell')   return [spellLevelLabel(e.level ?? 0), e.school, (e.tags?.classes || []).join(', ')].filter(Boolean).join(' · ')
   const n = (e.entries || []).length
   const subs = (e.subs || []).length
+  const items = (e.items || []).length
   const subWord = e.kind === 'race' ? (subs === 1 ? 'subrace' : 'subraces') : (subs === 1 ? 'subclass' : 'subclasses')
-  return [`${n} ${n === 1 ? 'entry' : 'entries'}`, subs && `${subs} ${subWord}`, e.kind === 'class' && e.subclass_level && `subclass at level ${e.subclass_level}`].filter(Boolean).join(' · ')
+  return [`${n} ${n === 1 ? 'entry' : 'entries'}`, subs && `${subs} ${subWord}`, items && `${items} ${items === 1 ? 'item' : 'items'}`, e.kind === 'class' && e.subclass_level && `subclass at level ${e.subclass_level}`].filter(Boolean).join(' · ')
 }

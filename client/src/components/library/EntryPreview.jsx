@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import api from '../../api/client'
 import Markdown from '../Markdown'
+import { isGroup, equipmentText, coinsText } from '../../utils/library'
 import { effectSummary, ABILITY_SHORT } from '../EffectsEditor'
 
 const Line = ({ label, children }) => children ? <p><span className="text-stone-500">{label}:</span> {children}</p> : null
@@ -8,10 +9,15 @@ const Line = ({ label, children }) => children ? <p><span className="text-stone-
 // Full contents of one library entry. `byId` maps ids to list rows (names of bundled entries).
 export default function EntryPreview({ id, byId }) {
   const [entry, setEntry] = useState(null)
+  const [profs, setProfs] = useState(null)   // a background's proficiencies, from the feature that lists them
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let alive = true
-    api.get(`/library/${id}`).then(r => { if (alive) setEntry(r.data) }).catch(() => { if (alive) setFailed(true) })
+    api.get(`/library/${id}`).then(async r => {
+      const listed = r.data.kind === 'background' && (r.data.entries || []).map(e => byId.get(e.id)).find(e => /^proficienc/i.test(e?.name || ''))
+      const found  = listed ? (await api.get(`/library/${listed.id}`)).data : null
+      if (alive) { setProfs(found); setEntry(r.data) }
+    }).catch(() => { if (alive) setFailed(true) })
     return () => { alive = false }
   }, [id])
   if (failed) return <p className="text-red-400 text-sm">Couldn't load this entry.</p>
@@ -19,7 +25,7 @@ export default function EntryPreview({ id, byId }) {
   const { kind, data: d } = entry
   const charges = d.has_charges ? `${d.charges_recharge === 'none' ? d.charges_current : d.charges_max}${d.charges_recharge ? ` (${d.charges_recharge === 'none' ? 'no recharge' : d.charges_recharge})` : ''}` : ''
 
-  if (kind === 'race' || kind === 'class') {
+  if (isGroup(kind)) {
     const rows = (entry.entries || []).map(e => ({ ...e, row: byId.get(e.id) })).filter(e => e.row)
     const levels = kind === 'class' ? [...new Set(rows.map(e => e.level))].sort((a, b) => a - b) : [null]
     return (
@@ -32,10 +38,16 @@ export default function EntryPreview({ id, byId }) {
         </>}
         {kind === 'race' && <Line label="Subraces">{(entry.subs || []).map(s => s.name).join(', ')}</Line>}
         {d.description && <Markdown text={d.description} />}
+        {kind === 'background' && <>
+          {profs?.data.description && <Markdown text={profs.data.description} />}
+          <Line label="Equipment">{(d.items || []).map(row => equipmentText(row, byId)).join('; ')}</Line>
+          <Line label="Money">{coinsText(d.coins)}</Line>
+        </>}
         {rows.length === 0 && <p className="text-stone-500 italic">Nothing is tagged with it yet.</p>}
         {levels.map(lvl => (
           <p key={lvl ?? 'all'}>
             {lvl !== null && <span className="text-stone-500">Level {lvl}: </span>}
+            {kind === 'background' && rows.length > 0 && <span className="text-stone-500">Features: </span>}
             {rows.filter(e => lvl === null || e.level === lvl)
               .map(e => `${e.row.name}${e.row.kind === 'spell' ? ' (spell)' : ''}${e.subclass ? ` [${e.subclass}]` : ''}`).join(', ')}
           </p>

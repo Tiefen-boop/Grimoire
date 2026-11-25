@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { XMarkIcon } from '@heroicons/react/24/outline'
 
-// Race/class tags as chips. `values`: [{ ref, level }]; `groups`: [{ ref, label, isNew }] known races/classes.
+// Race/class/background tags as chips. `values`: [{ ref, level }]; `groups`: [{ ref, label, isNew }] known ones.
 // `onAdd(text)` adds what was typed (and returns an error text if it can't).
 export default function GroupTags({ label, values, groups, onAdd, onChange, withLevels = false, placeholder = 'Add…', onTyping }) {
   const [text, setText]   = useState('')

@@ -1708,6 +1708,8 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     if (newFeatures.length) addFeature(newFeatures, { shouldFocus: false })
     if (plan.equipment.length !== (cur.equipment || []).length) setValue('equipment', plan.equipment, opts)
     if (plan.race !== (cur.race || '')) setValue('race', plan.race, opts)
+    if (plan.background !== (cur.background || '')) setValue('background', plan.background, opts)
+    for (const [coin, n] of Object.entries(plan.coins)) setValue(coin, (parseInt(cur[coin]) || 0) + n, opts)
     plan.classes.forEach((cls, i) => {
       const old = cur.classes?.[i]
       if (!old) {

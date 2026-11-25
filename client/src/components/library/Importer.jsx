@@ -1,7 +1,8 @@
+import Modal from '../Modal'
 import { useEffect, useMemo, useState } from 'react'
 import { XMarkIcon, ChevronDownIcon } from '@heroicons/react/24/outline'
 import api from '../../api/client'
-import { LIBRARY_KINDS, filterEntries, entryLabel, importable, bundleIds, planImport, planSummary } from '../../utils/library'
+import { LIBRARY_KINDS, filterEntries, entryLabel, importable, bundleIds, planImport, planSummary, hasBackground, optionText } from '../../utils/library'
 import LibraryFilters, { SourceTag, entryDetails } from './LibraryFilters'
 import EntryPreview from './EntryPreview'
 
@@ -15,6 +16,7 @@ export default function Importer({ getCharacter, onImport, onClose }) {
   const [selected, setSelected] = useState(new Set())
   const [openRows, setOpenRows] = useState(new Set())
   const [busy, setBusy]         = useState(false)
+  const [choosing, setChoosing] = useState(null)   // equipment choices: background id → chosen option per row
   const [result, setResult]     = useState(null)   // { text, warnings, error }
 
   const char    = getCharacter()
@@ -43,6 +45,7 @@ export default function Importer({ getCharacter, onImport, onClose }) {
     if (e.kind === 'spell')   return (char.classes?.[spellClass]?.spells || []).some(s => s?.library_id === e.id)
     if (e.kind === 'item')    return (char.equipment || []).some(i => i?.library_id === e.id)
     if (e.kind === 'class')   return (char.classes || []).some(c => c?.library_class_id === e.id)
+    if (e.kind === 'background') return hasBackground(char, e)
     return false
   }
   // Features and spells already on the sheet can't be imported again; items can, and bundles fill in what's missing
@@ -60,14 +63,22 @@ export default function Importer({ getCharacter, onImport, onClose }) {
     })
   }
 
-  async function doImport() {
+  // Backgrounds with equipment to choose: rows with more than one option
+  const toChoose = chosen.filter(e => e.kind === 'background' && !onSheet(e) && (e.items || []).some(row => row.options.length > 1))
+  function startImport() {
+    if (toChoose.length) setChoosing(Object.fromEntries(toChoose.map(e => [e.id, e.items.map(() => 0)])))
+    else doImport()
+  }
+
+  async function doImport(choices = {}) {
+    setChoosing(null)
     setBusy(true); setResult(null)
     try {
       const full = (await api.post('/library/batch', { ids: chosen.map(e => e.id) })).data
       const known = new Map(full.map(e => [e.id, e]))
       const missing = full.flatMap(bundleIds).filter(id => !known.has(id))
       if (missing.length) for (const e of (await api.post('/library/batch', { ids: missing })).data) known.set(e.id, e)
-      const plan = planImport(getCharacter(), full, known, { sources, spellClass })
+      const plan = planImport(getCharacter(), full, known, { sources, spellClass, choices })
       onImport(plan)
       setResult({ text: planSummary(plan), warnings: plan.warnings })
       setSelected(new Set())
@@ -159,12 +170,25 @@ export default function Importer({ getCharacter, onImport, onClose }) {
             {spellsChosen && casters.length === 0 && <span className="text-amber-400 text-xs">Spells need a spellcasting class on the sheet.</span>}
             <div className="flex-1" />
             <button type="button" onClick={onClose} className="btn btn-secondary btn-sm">Close</button>
-            <button type="button" onClick={doImport} disabled={busy || chosen.length === 0} className="btn btn-primary btn-sm">
+            <button type="button" onClick={startImport} disabled={busy || chosen.length === 0} className="btn btn-primary btn-sm">
               {busy ? 'Importing…' : 'Import'}
             </button>
           </div>
         </div>
       </div>
+      <Modal open={!!choosing} title="Choose equipment" confirmLabel="Import" onConfirm={() => doImport(choosing)} onCancel={() => setChoosing(null)}>
+        <div className="space-y-3 max-h-80 overflow-y-auto">
+          {choosing && toChoose.map(e => e.items.map((row, r) => row.options.length > 1 && (
+            <label key={`${e.id}-${r}`} className="block">
+              <span className="text-xs text-stone-400">{row.label || 'One of'} ({e.name})</span>
+              <select value={choosing[e.id]?.[r] ?? 0} onChange={ev => setChoosing(prev => ({ ...prev, [e.id]: prev[e.id].map((v, j) => j === r ? parseInt(ev.target.value) : v) }))}
+                className="input w-full py-1 text-sm">
+                {row.options.map((o, i) => <option key={i} value={i}>{optionText(o, byId)}</option>)}
+              </select>
+            </label>
+          )))}
+        </div>
+      </Modal>
     </div>
   )
 }

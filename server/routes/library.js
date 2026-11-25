@@ -2,22 +2,22 @@ const express = require('express')
 const { getDb } = require('../db/database')
 const { requireAuth, requireAdmin } = require('../middleware/auth')
 
-// Content library: features, items and spells prepared by admins. Races and classes are made from the tags on them:
-// a "group" (race, class, or a subrace/subclass, which has a parent) holds its own settings, and its contents are
-// whatever is tagged with it. Everyone logged in can read the library (to import into a sheet); only admins can change it.
+// Content library: features, items and spells prepared by admins. Races, classes and backgrounds are made from the tags
+// on them: a "group" (race, class, background, or a subrace/subclass, which has a parent) holds its own settings, and its
+// contents are whatever is tagged with it. Everyone logged in can read the library (to import into a sheet); only admins can change it.
 const router = express.Router()
 
-const KINDS = ['feature', 'item', 'spell', 'race', 'class']
+const KINDS = ['feature', 'item', 'spell', 'race', 'class', 'background']
+const COINS = ['copper', 'silver', 'electrum', 'gold', 'platinum']
 const MAX_BATCH = 5000
 
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max)
-const strList = v => [...new Set((Array.isArray(v) ? v : []).map(s => str(s)).filter(Boolean))]
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const parse = s => { try { const v = JSON.parse(s); return isObject(v) ? v : {} } catch { return {} } }
 
 class BadRequest extends Error {}
 
-const isGroup = kind => kind === 'race' || kind === 'class'
+const isGroup = kind => kind === 'race' || kind === 'class' || kind === 'background'
 const idList  = v => [...new Set((Array.isArray(v) ? v : []).map(n => parseInt(n)).filter(Number.isInteger))]
 const levelOf = v => { const n = parseInt(v); return Number.isFinite(n) ? Math.min(20, Math.max(1, n)) : null }
 
@@ -28,6 +28,7 @@ function findGroup(db, kind, parent, name, exceptId = 0) {
 
 function checkParent(db, kind, parent) {
   if (!parent) return null
+  if (kind === 'background') throw new BadRequest("A background can't be part of another")
   const row = db.prepare('SELECT id, meta FROM library_entries WHERE id = ? AND kind = ?').get(parent, kind)
   if (!row) throw new BadRequest(`That ${kind} no longer exists`)
   if (parse(row.meta).parent) throw new BadRequest(`A sub${kind} can't have a sub${kind}`)
@@ -39,7 +40,25 @@ function checkClassData(data) {
   if (!levelOf(data.subclass_level)) throw new BadRequest('A class needs the level at which its subclass is chosen')
 }
 
-// Make the races/classes that were tagged but don't exist yet. `create`: [{ key, kind, name, parent (id or key), data }], parents first.
+// A background's equipment: rows with one or more options to choose from, each option one or more items.
+// An item is a library item (id, optionally called something else) or just a name.
+function cleanBackground(db, data) {
+  const isItem = db.prepare("SELECT 1 FROM library_entries WHERE id = ? AND kind = 'item'")
+  const list = v => (Array.isArray(v) ? v : [])
+  const item = i => {
+    const id = parseInt(i?.id), amount = parseInt(i?.amount)
+    return { id: Number.isInteger(id) && isItem.get(id) ? id : null, name: str(i?.name), amount: amount > 0 ? amount : null }
+  }
+  const items = list(data.items).map(row => ({
+    label: str(row?.label),
+    options: list(row?.options).map(o => list(o).map(item).filter(i => i.id || i.name)).filter(o => o.length),
+  })).filter(row => row.options.length)
+  const coins = {}
+  for (const c of COINS) { const n = parseInt(data.coins?.[c]); if (n > 0) coins[c] = n }
+  return { ...data, items, coins }
+}
+
+// Make the races/classes/backgrounds that were tagged but don't exist yet. `create`: [{ key, kind, name, parent (id or key), data }], parents first.
 // Returns a function turning a tag reference (id or key) into an id.
 function createGroups(db, create, sourceId) {
   const ids = new Map()
@@ -55,7 +74,8 @@ function createGroups(db, create, sourceId) {
       const data = { ...(isObject(g.data) ? g.data : {}), name }
       if (g.kind === 'class' && !parent) checkClassData(data)
       id = Number(db.prepare('INSERT INTO library_entries (kind, name, source_id, meta, data) VALUES (?, ?, ?, ?, ?)')
-        .run(g.kind, name, sourceId, JSON.stringify(g.kind === 'race' ? { parent, order: [], exclude: [] } : { parent }), JSON.stringify(data)).lastInsertRowid)
+        .run(g.kind, name, sourceId, JSON.stringify(g.kind === 'race' ? { parent, order: [], exclude: [] } : g.kind === 'background' ? { order: [] } : { parent }),
+          JSON.stringify(g.kind === 'background' ? cleanBackground(db, data) : data)).lastInsertRowid)
     }
     ids.set(String(g.key), id)
   }
@@ -84,10 +104,11 @@ function cleanMeta(db, kind, meta, resolve, old) {
   }
   switch (kind) {
     case 'feature':
-      return { races: groupIds(m.races, 'race'), classes: levelTags(m.classes), backgrounds: strList(m.backgrounds), feat: !!m.feat }
+      return { races: groupIds(m.races, 'race'), classes: levelTags(m.classes), backgrounds: groupIds(m.backgrounds, 'background'), feat: !!m.feat }
     case 'item':  return { rarity: str(m.rarity) }
     // classes: whose spell list it's on; grants: classes/subclasses that always have it
     case 'spell': return { classes: groupIds(m.classes, 'class', true), grants: levelTags(m.grants, true) }
+    case 'background': return { order: idList(m.order) }
     default: {
       // A group's parent never changes
       const parent = old ? parse(old.meta).parent || null : checkParent(db, kind, parseInt(m.parent) || null)
@@ -112,7 +133,8 @@ function readBody(db, body, kind, old) {
     if (findGroup(db, kind, meta.parent, name, old?.id)) throw new BadRequest(`There is already a ${meta.parent ? 'sub' : ''}${kind} called ${name}`)
     if (kind === 'class' && !meta.parent) checkClassData(body.data)
   }
-  return { name, sourceId, meta: JSON.stringify(meta), data: JSON.stringify({ ...body.data, name }) }
+  const data = kind === 'background' ? cleanBackground(db, body.data) : body.data
+  return { name, sourceId, meta: JSON.stringify(meta), data: JSON.stringify({ ...data, name }) }
 }
 
 // ── Reading: what the tags say ─────────────────────────────────────────────
@@ -131,6 +153,7 @@ function tagIndex(db) {
     if (row.kind === 'feature') {
       for (const id of row.meta.races || [])  push(tagged, id, { row })
       for (const t of row.meta.classes || []) push(tagged, t.id, { row, level: t.level })
+      for (const id of row.meta.backgrounds || []) push(tagged, id, { row })
     }
     if (row.kind === 'spell') for (const t of row.meta.grants || []) push(tagged, t.id, { row, level: t.level })
   }
@@ -141,7 +164,7 @@ function tagIndex(db) {
 
   // A subrace can drop features of its base race
   const excludes = (g, id) => (g.meta.exclude || []).includes(id)
-  // A race's features in import order: its saved order, then untouched ones (the base race's first)
+  // A race's or background's features in import order: its saved order, then untouched ones (the base race's first)
   function raceContents(g) {
     const parent = parentOf(g)
     const own  = (tagged.get(g.id) || []).map(t => t.row)
@@ -173,21 +196,23 @@ function tagIndex(db) {
       const g = groups.get(entry.id)
       const subs = subsOf(g.id).map(s => ({ id: s.id, name: s.name }))
       const parent = parentOf(g)
-      return { ...entry, label: label(g), parent_name: parent?.name || '', subs, ...(g.kind === 'race' ? raceContents(g) : classContents(g)) }
+      return { ...entry, label: label(g), parent_name: parent?.name || '', subs, ...(g.kind === 'class' ? classContents(g) : raceContents(g)) }
     }
     if (entry.kind === 'feature') {
       const races   = (m.races || []).map(id => groups.get(id)).filter(Boolean)
       const classes = (m.classes || []).map(t => groups.get(t.id)).filter(Boolean)
+      const backgrounds = (m.backgrounds || []).map(id => groups.get(id)).filter(Boolean)
       return { ...entry, tags: {
         // Filtering: a base race covers its subraces, and a subrace has its base race's features too
         races:      [...new Set(races.flatMap(g => g.meta.parent ? [label(g), parentOf(g)?.name] : [g.name, ...subsOf(g.id).filter(s => !excludes(s, entry.id)).map(label)]))].filter(Boolean),
         classes:    [...new Set(classes.map(g => (parentOf(g) || g).name))],
         subclasses: [...new Set(classes.filter(g => g.meta.parent).map(g => g.name))],
-        shown:      [...classes, ...races].map(g => {
+        backgrounds: backgrounds.map(g => g.name),
+        shown:      [...classes, ...races, ...backgrounds].map(g => {
           const without = g.kind === 'race' ? subsOf(g.id).filter(s => excludes(s, entry.id)).map(s => s.name) : []
           return label(g) + (without.length ? ` (except ${without.join(', ')})` : '')
         }),
-        origin:     classes.length ? (classes.find(g => g.meta.parent) || classes[0]).name : races.length ? label(races[0]) : '',
+        origin:     classes.length ? (classes.find(g => g.meta.parent) || classes[0]).name : races.length ? label(races[0]) : backgrounds[0]?.name || '',
       } }
     }
     if (entry.kind === 'spell') return { ...entry, tags: { classes: (m.classes || []).map(id => groups.get(id)?.name).filter(Boolean) } }
@@ -203,6 +228,7 @@ function slim(row) {
   if (row.kind === 'item')  rest.type = data.type || 'misc'
   if (row.kind === 'spell') { rest.level = parseInt(data.level) || 0; rest.school = data.school || '' }
   if (row.kind === 'class') rest.subclass_level = levelOf(data.subclass_level)
+  if (row.kind === 'background') rest.items = data.items || []
   return rest
 }
 
@@ -265,7 +291,7 @@ router.get('/:id', requireAuth, handle((req, res, db) => {
   res.json(tagIndex(db)(full(row)))
 }))
 
-// `create` holds the races/classes to make along with the entry, for tags that don't exist yet
+// `create` holds the races/classes/backgrounds to make along with the entry, for tags that don't exist yet
 router.post('/', requireAdmin, handle((req, res, db) => {
   const kind = req.body?.kind
   if (!KINDS.includes(kind)) throw new BadRequest('Invalid entry kind')
@@ -297,7 +323,7 @@ router.put('/:id', requireAdmin, handle((req, res, db) => {
   res.json({ id: row.id })
 }))
 
-// Take an entry out of a race/class: removes its tag, and for a subrace also drops it from what the base race passes on.
+// Take an entry out of a race/class/background: removes its tag, and for a subrace also drops it from what the base race passes on.
 // Other races/classes with the entry keep it. POST puts a dropped feature back.
 function contentsRow(req, db) {
   const group = db.prepare('SELECT id, kind, meta FROM library_entries WHERE id = ?').get(req.params.id)
@@ -314,7 +340,7 @@ router.delete('/:id/contents/:entryId', requireAdmin, handle((req, res, db) => {
     const { group, entry } = row
     const without = list => (list || []).filter(t => (isObject(t) ? t.id : t) !== group.id)
     const meta = { ...entry.meta }
-    if (entry.kind === 'feature') { meta.races = without(meta.races); meta.classes = without(meta.classes) }
+    if (entry.kind === 'feature') { meta.races = without(meta.races); meta.classes = without(meta.classes); meta.backgrounds = without(meta.backgrounds) }
     if (entry.kind === 'spell') meta.grants = without(meta.grants)
     saveMeta(db, entry.id, meta)
     if (group.kind === 'race' && group.meta.parent && (meta.races || []).includes(group.meta.parent)) {
@@ -334,14 +360,24 @@ router.post('/:id/contents/:entryId', requireAdmin, handle((req, res, db) => {
   res.json({ ok: true })
 }))
 
-// Deleting a race/class also deletes its subraces/subclasses and takes their tags off features and spells.
+// Deleting a race/class/background also deletes its subraces/subclasses and takes their tags off features and spells.
+// Deleting an item leaves its name in the equipment of the backgrounds that give it.
 // Sheets that imported an entry keep their copy.
 router.delete('/:id', requireAdmin, handle((req, res, db) => {
   const id = parseInt(req.params.id)
   const found = db.transaction(() => {
-    const row = db.prepare('SELECT kind FROM library_entries WHERE id = ?').get(id)
+    const row = db.prepare('SELECT kind, name FROM library_entries WHERE id = ?').get(id)
     if (!row) return false
     const remove = db.prepare('DELETE FROM library_entries WHERE id = ?')
+    if (row.kind === 'item') {
+      const update = db.prepare('UPDATE library_entries SET data = ? WHERE id = ?')
+      for (const b of db.prepare("SELECT id, data FROM library_entries WHERE kind = 'background'").all()) {
+        const data = parse(b.data)
+        let changed = false
+        for (const i of (data.items || []).flatMap(r => r.options.flat())) if (i.id === id) { i.id = null; i.name = i.name || row.name; changed = true }
+        if (changed) update.run(JSON.stringify(data), b.id)
+      }
+    }
     if (!isGroup(row.kind)) { remove.run(id); return true }
     const gone = new Set([id])
     for (const g of db.prepare('SELECT id, meta FROM library_entries WHERE kind = ?').all(row.kind)) if (parse(g.meta).parent === id) gone.add(g.id)
@@ -350,7 +386,7 @@ router.delete('/:id', requireAdmin, handle((req, res, db) => {
     for (const e of db.prepare("SELECT id, meta FROM library_entries WHERE kind IN ('feature', 'spell')").all()) {
       const meta = parse(e.meta)
       const next = { ...meta }
-      for (const key of ['races', 'classes', 'grants']) if (Array.isArray(meta[key])) next[key] = meta[key].filter(t => !gone.has(isObject(t) ? t.id : t))
+      for (const key of ['races', 'classes', 'backgrounds', 'grants']) if (Array.isArray(meta[key])) next[key] = meta[key].filter(t => !gone.has(isObject(t) ? t.id : t))
       if (JSON.stringify(next) !== JSON.stringify(meta)) update.run(JSON.stringify(next), e.id)
     }
     return true

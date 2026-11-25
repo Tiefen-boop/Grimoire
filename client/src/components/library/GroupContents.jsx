@@ -5,7 +5,7 @@ import DragHandle from '../DragHandle'
 import { SourceTag } from './LibraryFilters'
 import EntryPreview from './EntryPreview'
 
-// What a race or class (`group`) contains, from the tags. `items`: [{ id, group, level?, subclass? }].
+// What a race, class or background (`group`) contains, from the tags. `items`: [{ id, group, level?, subclass? }].
 // Features can be dragged into the order they are imported in; a class's only within their level.
 export default function GroupContents({ group, items, onChange, entries, sources, onAdd, onEdit, onRemove, onRestore }) {
   const kind = group.kind
@@ -17,9 +17,9 @@ export default function GroupContents({ group, items, onChange, entries, sources
   const rows     = withRows(isClass ? [...items, ...(group.choices || [])] : items)
   const excluded = withRows(group.excluded)
   const toggle   = id => setOpenRows(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
-  // Shared with other races/classes (this one's subraces/subclasses don't count): only editable on its own
+  // Shared with other races/classes/backgrounds (this one's subraces/subclasses don't count): only editable on its own
   const own = new Set([group.id, ...(group.subs || []).map(x => x.id)])
-  const otherTags = row => [...new Set([...(row.meta.races || []), ...(row.meta.classes || []), ...(row.meta.grants || [])].map(t => t?.id ?? t))]
+  const otherTags = row => [...new Set([...(row.meta.races || []), ...(row.meta.classes || []), ...(row.meta.backgrounds || []), ...(row.meta.grants || [])].map(t => t?.id ?? t))]
     .filter(id => !own.has(id)).map(id => byId.get(id)).filter(Boolean).map(entryLabel)
 
   function move(from, to) {
@@ -40,7 +40,7 @@ export default function GroupContents({ group, items, onChange, entries, sources
           const isOpen = openRows.has(row.id)
           return (
             <div key={key}
-              data-reorder-group={canDrag ? (isClass ? `level-${it.level}` : 'race') : undefined} data-reorder-index={items.indexOf(it)} data-row-key={key}
+              data-reorder-group={canDrag ? (isClass ? `level-${it.level}` : kind) : undefined} data-reorder-index={items.indexOf(it)} data-row-key={key}
               className="bg-stone-800 border border-stone-700 rounded-lg px-2 py-1">
               <div className="flex items-center gap-2">
                 {canDrag && <DragHandle onMove={move} className="px-1 py-1" />}

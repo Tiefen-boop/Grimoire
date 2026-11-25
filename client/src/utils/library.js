@@ -1,7 +1,8 @@
 // Content library helpers: filtering, and turning library entries into sheet entries.
 // Imported copies carry `library_id` (the entry they came from), so the same feature/spell isn't imported twice.
 // A class linked to a library class carries `library_class_id` and `library_granted` (entry ids it already received).
-// Races and classes contain the features/spells tagged with them; the server works that out (`entries` on race/class rows).
+// Races, classes and backgrounds contain the features/spells tagged with them; the server works that out (`entries` on their rows).
+// A background also gives equipment (`items`: rows of options to choose from, each a list of { id, name, amount }) and money (`coins`).
 // Subraces and subclasses are races/classes with a parent.
 
 export const LIBRARY_KINDS = [
@@ -10,6 +11,11 @@ export const LIBRARY_KINDS = [
   { kind: 'spell',   label: 'Spells',   one: 'spell' },
   { kind: 'race',    label: 'Races',    one: 'race' },
   { kind: 'class',   label: 'Classes',  one: 'class' },
+  { kind: 'background', label: 'Backgrounds', one: 'background' },
+]
+
+export const COINS = [
+  { key: 'copper', label: 'CP' }, { key: 'silver', label: 'SP' }, { key: 'electrum', label: 'EP' }, { key: 'gold', label: 'GP' }, { key: 'platinum', label: 'PP' },
 ]
 
 export const RARITIES = ['Common', 'Uncommon', 'Rare', 'Very Rare', 'Legendary', 'Artifact']
@@ -20,7 +26,7 @@ export const spellLevelLabel = lvl => lvl === 0 ? 'Cantrip' : `Level ${lvl}`
 export const KIND_FILTERS = {
   feature: [
     { key: 'race',       label: 'Race',       values: e => e.tags?.races || [] },
-    { key: 'background', label: 'Background', values: e => e.meta.backgrounds || [] },
+    { key: 'background', label: 'Background', values: e => e.tags?.backgrounds || [] },
     { key: 'class',      label: 'Class',      values: e => e.tags?.classes || [] },
     { key: 'subclass',   label: 'Subclass',   values: e => e.tags?.subclasses || [] },
     { key: 'feat',       label: 'Feats',      values: e => e.meta.feat ? ['Feats only'] : [] },
@@ -36,7 +42,11 @@ export const KIND_FILTERS = {
   ],
   race: [],
   class: [],
+  background: [],
 }
+
+// Kinds made from the tags on features and spells
+export const isGroup = kind => kind === 'race' || kind === 'class' || kind === 'background'
 
 const norm = s => String(s ?? '').trim().toLowerCase()
 
@@ -73,7 +83,7 @@ export function filterOptions(entries, kind, filter) {
 
 function featureOrigin(entry, tag) {
   const m = entry.meta || {}
-  return entry.tags?.origin || m.backgrounds?.[0] || (m.feat ? 'Feat' : '') || tag || ''
+  return entry.tags?.origin || (m.feat ? 'Feat' : '') || tag || ''
 }
 
 export function toSheetFeature(entry, origin) {
@@ -95,12 +105,34 @@ export function toSheetSpell(entry) {
   return { ...entry.data, name: entry.name, level: parseInt(entry.data.level) || 0, prepared: false, library_id: entry.id }
 }
 
+// An item given by a background: `entry` is its library item, if it has one
+function toBackgroundItem(ref, entry) {
+  const item = entry ? toSheetItem(entry) : {
+    name: '', weight: '', price: '', amount: '1', description: '', type: 'misc', attuned: false,
+    has_charges: false, charges_current: 0, charges_max: 0, charges_recharge: '', charges_daily_trigger: '', charges_daily_schema: '',
+  }
+  return { ...item, name: ref.name || item.name, amount: ref.amount ? String(ref.amount) : item.amount }
+}
+
+// "Amulet or Emblem", "Mule and Cart", "5 × Sticks of Incense"
+const itemRefText = (ref, byId) => `${ref.amount > 1 ? `${ref.amount} × ` : ''}${ref.name || byId.get(ref.id)?.name || '(deleted item)'}`
+export const optionText = (option, byId) => option.map(ref => itemRefText(ref, byId)).join(' and ')
+export const equipmentText = (row, byId) => row.options.length > 1 && row.label ? row.label : row.options.map(o => optionText(o, byId)).join(' or ')
+export const coinsText = coins => COINS.filter(c => coins?.[c.key]).map(c => `${coins[c.key]} ${c.label}`).join(', ')
+
 // ── Import ─────────────────────────────────────────────────────────────────
 
-export const bundleIds = entry =>
-  (entry.entries || []).map(e => e.id)
+// Ids of everything a race/class/background gives
+export const bundleIds = entry => [
+  ...(entry.entries || []).map(e => e.id),
+  ...(entry.kind === 'background' ? (entry.data?.items || []).flatMap(row => row.options.flat()).map(ref => ref.id).filter(Boolean) : []),
+]
 
 const has = (list, id) => (list || []).some(x => x?.library_id === id)
+
+// Whether a background was imported before: its equipment and money aren't given again
+export const hasBackground = (char, entry) =>
+  norm(char.background) === norm(entry.name) && (entry.entries || []).some(e => has(char.features_list, e.id))
 
 function startPlan(char) {
   return {
@@ -108,7 +140,9 @@ function startPlan(char) {
     equipment:     [...(char.equipment || [])],
     classes:       (char.classes || []).map(c => ({ ...c, spells: [...(c.spells || [])] })),
     race:          char.race || '',
-    added:   { feature: 0, item: 0, spell: 0, race: 0, class: 0 },
+    background:    char.background || '',
+    coins:         {},   // money to add
+    added:   { feature: 0, item: 0, spell: 0, race: 0, class: 0, background: 0 },
     skipped: 0,          // features/spells that were already on the sheet
     warnings: [],
     imported_classes: [],
@@ -152,11 +186,12 @@ function grantBundle(plan, cls, bundle, byId, again = false) {
 }
 
 // What importing `selected` (full entries) does to a character. `byId` also holds the entries inside the bundles.
-export function planImport(char, selected, byId, { sources = [], spellClass = -1 } = {}) {
+// `choices`: background id → the option chosen in each equipment row.
+export function planImport(char, selected, byId, { sources = [], spellClass = -1, choices = {} } = {}) {
   const plan  = startPlan(char)
   const tagOf = e => sources.find(s => s.id === e.source_id)?.tag || ''
-  // Bundles first, so their features are labelled by class/race even when they were also ticked one by one
-  const order = { class: 0, race: 1, feature: 2, spell: 3, item: 4 }
+  // Bundles first, so their features are labelled by class/race/background even when they were also ticked one by one
+  const order = { class: 0, race: 1, background: 2, feature: 3, spell: 4, item: 5 }
   for (const entry of [...selected].sort((a, b) => order[a.kind] - order[b.kind])) {
     if (entry.kind === 'feature') addFeatureTo(plan, entry, featureOrigin(entry, tagOf(entry)))
     if (entry.kind === 'item') { plan.equipment.push(toSheetItem(entry)); plan.added.item++ }
@@ -169,6 +204,23 @@ export function planImport(char, selected, byId, { sources = [], spellClass = -1
       for (const id of bundleIds(entry)) if (byId.get(id)) addFeatureTo(plan, byId.get(id), entryLabel(entry))
       if (!plan.race.trim()) plan.race = entryLabel(entry)
       plan.added.race++
+    }
+    if (entry.kind === 'background') {
+      for (const e of entry.entries || []) if (byId.get(e.id)) addFeatureTo(plan, byId.get(e.id), entry.name)
+      if (hasBackground(char, entry)) {
+        plan.warnings.push(`${entry.name}: this character already has this background, so its equipment and money weren't added again.`)
+      } else {
+        (entry.data.items || []).forEach((row, r) => {
+          for (const ref of row.options[choices[entry.id]?.[r] ?? 0] || []) {
+            if (!ref.name && !byId.get(ref.id)) continue
+            plan.equipment.push(toBackgroundItem(ref, byId.get(ref.id)))
+            plan.added.item++
+          }
+        })
+        for (const c of COINS) if (entry.data.coins?.[c.key]) plan.coins[c.key] = (plan.coins[c.key] || 0) + entry.data.coins[c.key]
+      }
+      plan.background = entry.name
+      plan.added.background++
     }
     if (entry.kind === 'class') {
       let cls = plan.classes.find(c => c.library_class_id === entry.id)
@@ -214,7 +266,9 @@ export function subclassChoice(cls, bundle) {
   return subs
 }
 
-export function planSummary({ added, skipped }) {
+export function planSummary({ added, skipped, coins }) {
   const parts = LIBRARY_KINDS.filter(k => added[k.kind]).map(k => `${added[k.kind]} ${added[k.kind] === 1 ? k.one : k.label.toLowerCase()}`)
+  const money = coinsText(coins)
+  if (money) parts.push(money)
   return (parts.length ? `Added ${parts.join(', ')}.` : 'Nothing new to add.') + (skipped ? ` ${skipped} already on the sheet.` : '')
 }

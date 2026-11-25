@@ -188,14 +188,15 @@ CREATE TABLE IF NOT EXISTS library_sources (
 
 CREATE TABLE IF NOT EXISTS library_entries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind TEXT NOT NULL CHECK(kind IN ('feature', 'item', 'spell', 'race', 'class')),
+  kind TEXT NOT NULL CHECK(kind IN ('feature', 'item', 'spell', 'race', 'class', 'background')),
   name TEXT NOT NULL,
   source_id INTEGER REFERENCES library_sources(id) ON DELETE SET NULL,
-  -- JSON object. Features: {races: [id], classes: [{id, level}], backgrounds, feat}, spells: {classes: [id], grants: [{id, level}]},
-  -- items: {rarity}. The ids are race/class entries; those (subraces/subclasses have a parent) are {parent, order?, exclude?} (a subclass's order is in its class's)
+  -- JSON object. Features: {races: [id], classes: [{id, level}], backgrounds: [id], feat}, spells: {classes: [id], grants: [{id, level}]},
+  -- items: {rarity}. The ids are race/class/background entries; backgrounds are {order}, the others (subraces/subclasses have a parent) are {parent, order?, exclude?} (a subclass's order is in its class's)
   -- and contain whatever is tagged with them. exclude: base race features that a subrace doesn't get.
   meta TEXT NOT NULL DEFAULT '{}',
-  -- The entry as stored on a sheet (feature/item/spell), or class settings (hit die, casting, subclass level). JSON object.
+  -- The entry as stored on a sheet (feature/item/spell), class settings (hit die, casting, subclass level),
+  -- or a background's equipment and money ({items: [{label, options: [[{id, name, amount}]]}], coins}). JSON object.
   data TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS library_entries_kind ON library_entries(kind);

@@ -8,7 +8,8 @@ import { evalFormula } from './formulaEval'
 //   value:     formula string (e.g. '5', 'PROF/2', '2*LVL'), rounded down
 //   condition: see EFFECT_CONDITIONS
 //   weapon:    weapon filter for weapon_attack/weapon_damage (see WEAPON_FILTERS)
-//   mode:      'add' (default) or 'min' — "set to at least" (e.g. Gauntlets of Ogre Power: STR at least 19)
+//   mode:      'add' (default), 'min' — "set to at least" (e.g. Gauntlets of Ogre Power: STR at least 19),
+//              or 'base' — "set base" (speed only, e.g. a race's walking speed; the highest is used)
 
 const ALWAYS = { value: 'always', label: 'Always' }
 
@@ -62,6 +63,12 @@ export const isWeaponTarget = target => target === 'weapon_attack' || target ===
 export const supportsMinMode = target =>
   target === 'initiative' || target === 'ac' ||
   /^(ability|passive|skill|save):/.test(target || '')
+
+// Where "set base" makes sense: the number that bonuses are added to
+export const supportsBaseMode = target => target === 'speed'
+
+export const supportsMode = (target, mode) =>
+  mode === 'min' ? supportsMinMode(target) : mode === 'base' ? supportsBaseMode(target) : false
 
 export function weaponFilterLabel(filter) {
   if (filter?.startsWith('specific:')) return filter.slice(9)
@@ -129,7 +136,8 @@ export function effectValue(formula, char) {
 export function effectBonus(effectSourceList, char, target, status = {}) {
   let total = 0
   const sources = []
-  let min = null  // highest "set to at least" floor: { name, value }
+  let min = null   // highest "set to at least" floor: { name, value }
+  let base = null  // highest "set base": { name, value }
   for (const feat of effectSourceList || []) {
     for (const eff of feat?.effects || []) {
       if (!eff?.target || !targetMatches(eff.target, target)) continue
@@ -141,12 +149,16 @@ export function effectBonus(effectSourceList, char, target, status = {}) {
         if (!min || value > min.value) min = { name: feat.name || 'Unnamed', value }
         continue
       }
+      if (eff.mode === 'base' && supportsBaseMode(target)) {
+        if (!base || value > base.value) base = { name: feat.name || 'Unnamed', value, base: true }
+        continue
+      }
       if (!value && target !== 'ac_calc') continue
       total += value
       sources.push({ name: feat.name || 'Unnamed', value })
     }
   }
-  return { total, sources, min }
+  return { total, sources, min, base }
 }
 
 // Final value = base + bonuses, raised to the highest "set to at least" floor if that's higher.

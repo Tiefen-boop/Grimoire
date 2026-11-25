@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { PlusIcon, TrashIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { canonicalizeFormula } from '../utils/formulaEval'
-import { effectValue, conditionsForTarget, isWeaponTarget, supportsMinMode, WEAPON_FILTERS, weaponFilterLabel } from '../utils/featureEffects'
+import { effectValue, conditionsForTarget, isWeaponTarget, supportsMinMode, supportsBaseMode, supportsMode, WEAPON_FILTERS, weaponFilterLabel } from '../utils/featureEffects'
 
 // Editor + in-app documentation for effects on features and items
 
@@ -63,9 +63,10 @@ export function effectSummary(eff, { item = false } = {}) {
   const cond = conditionsForTarget(eff.target, { item }).find(c => c.value === eff.condition)
   const value = String(eff.value ?? '').trim()
   const isMin = eff.mode === 'min' && supportsMinMode(eff.target)
-  const amount = eff.target === 'ac_calc' ? `= ${value}` : isMin ? `at least ${value}` : /^[+\-]/.test(value) ? value : `+${value}`
+  const isBase = eff.mode === 'base' && supportsBaseMode(eff.target)
+  const amount = eff.target === 'ac_calc' || isBase ? `= ${value}` : isMin ? `at least ${value}` : /^[+\-]/.test(value) ? value : `+${value}`
   const weapon = isWeaponTarget(eff.target) ? ` (${weaponFilterLabel(eff.weapon).toLowerCase()})` : ''
-  return `${effectTargetLabel(eff.target)} ${amount}${weapon}${cond && cond.value !== 'always' ? ` (${cond.label.toLowerCase()})` : ''}`
+  return `${effectTargetLabel(eff.target)}${isBase ? ' base' : ''} ${amount}${weapon}${cond && cond.value !== 'always' ? ` (${cond.label.toLowerCase()})` : ''}`
 }
 
 export default function EffectsEditor({ effects, onChange, charStats, item = false }) {
@@ -77,7 +78,7 @@ export default function EffectsEditor({ effects, onChange, charStats, item = fal
       if (!conditionsForTarget(merged.target, { item }).some(c => c.value === merged.condition)) merged.condition = 'always'
       if (isWeaponTarget(merged.target) && !merged.weapon) merged.weapon = 'all'
       if (!isWeaponTarget(merged.target)) delete merged.weapon
-      if (!supportsMinMode(merged.target) || merged.mode !== 'min') delete merged.mode
+      if (!supportsMode(merged.target, merged.mode)) delete merged.mode
       return merged
     })
     onChange(next)
@@ -95,6 +96,7 @@ export default function EffectsEditor({ effects, onChange, charStats, item = fal
         const invalid = String(eff.value ?? '').trim() !== '' && val === null
         const isCalc = eff.target === 'ac_calc'
         const isMin  = eff.mode === 'min' && supportsMinMode(eff.target)
+        const isBase = eff.mode === 'base' && supportsBaseMode(eff.target)
         return (
           <div key={idx} className="bg-stone-900/60 border border-stone-700 rounded-lg p-2 space-y-2">
             {/* Applies to + formula */}
@@ -111,12 +113,12 @@ export default function EffectsEditor({ effects, onChange, charStats, item = fal
               </label>
               <label className="flex flex-col gap-0.5 flex-1 min-w-48">
                 <span className="text-xs text-stone-500">
-                  {isCalc ? 'AC formula' : isMin ? 'Minimum' : 'Bonus'} <span className={`tabular-nums ${invalid ? 'text-red-400' : 'text-stone-400'}`}>{invalid ? '— not a number' : `= ${isCalc || isMin ? (val ?? 0) : fmtMod(val ?? 0)}`}</span>
+                  {isCalc ? 'AC formula' : isMin ? 'Minimum' : isBase ? 'Base' : 'Bonus'} <span className={`tabular-nums ${invalid ? 'text-red-400' : 'text-stone-400'}`}>{invalid ? '— not a number' : `= ${isCalc || isMin || isBase ? (val ?? 0) : fmtMod(val ?? 0)}`}</span>
                 </span>
                 <input value={eff.value ?? ''} onChange={e => update(idx, { value: e.target.value })}
                   onBlur={e => { const canon = canonicalizeFormula(e.target.value); if (canon !== e.target.value) update(idx, { value: canon }) }}
                   className={`input w-full font-mono ${invalid ? 'border-red-600' : ''}`}
-                  placeholder={isCalc ? 'e.g. 10+DEX+CON' : isMin ? 'e.g. 19' : 'e.g. 5, PROF/2, 2*LVL'}
+                  placeholder={isCalc ? 'e.g. 10+DEX+CON' : isMin ? 'e.g. 19' : isBase ? 'e.g. 25' : 'e.g. 5, PROF/2, 2*LVL'}
                   title="Numbers, STR…CHA, PROF, LVL, <Class>_LVL, min/max/floor/ceil/step" />
               </label>
               <button type="button" onClick={() => onChange(effects.filter((_, j) => j !== idx))}
@@ -124,13 +126,14 @@ export default function EffectsEditor({ effects, onChange, charStats, item = fal
                 <TrashIcon className="w-4 h-4" />
               </button>
             </div>
-            {/* Add a bonus, or raise to a minimum */}
-            {supportsMinMode(eff.target) && (
+            {/* Add a bonus, or raise to a minimum / set the base */}
+            {(supportsMinMode(eff.target) || supportsBaseMode(eff.target)) && (
               <label className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs text-stone-500 w-10">Type</span>
-                <select value={isMin ? 'min' : 'add'} onChange={e => update(idx, { mode: e.target.value })} className="input w-56">
+                <select value={isMin ? 'min' : isBase ? 'base' : 'add'} onChange={e => update(idx, { mode: e.target.value })} className="input w-56">
                   <option value="add">Add bonus</option>
-                  <option value="min">Set to at least</option>
+                  {supportsMinMode(eff.target) && <option value="min">Set to at least</option>}
+                  {supportsBaseMode(eff.target) && <option value="base">Set base</option>}
                 </select>
               </label>
             )}
@@ -199,7 +202,7 @@ function EffectsHelp({ onClose }) {
           </p>
           <p className="mt-2">
             Each effect has: <b>Applies to</b> (what it changes), a <b>Bonus</b> formula, a <b>When</b> condition, and — depending
-            on the target — a <b>Type</b> (add / set to at least) and <b>With</b> (which weapons).
+            on the target — a <b>Type</b> (add / set to at least / set base) and <b>With</b> (which weapons).
           </p>
 
           <H>Applies to</H>
@@ -207,7 +210,7 @@ function EffectsHelp({ onClose }) {
             ['Initiative', 'Added to initiative.'],
             ['AC (bonus)', 'Added to AC, after armor and shield.'],
             ['AC calculation (base)', 'An alternative base AC formula (e.g. Unarmored Defense: 10+DEX+CON). The highest of normal armor / 10+DEX and all AC calculations is used; shields and AC bonuses still add on top.'],
-            ['Speed', 'Added to walking speed. Halved by exhaustion 2+, and 0 when a condition sets speed to 0.'],
+            ['Speed', 'Added to walking speed, or its base (see Type). Halved by exhaustion 2+, and 0 when a condition sets speed to 0.'],
             ['Max HP', 'Added to max HP. Halved by exhaustion 4+.'],
             ['STR … CHA score', 'Builds an auto-calculated ability score (see Ability scores below).'],
             ['Passive Perception / Insight / Investigation', 'Added to that passive score only (e.g. Observant +5). Skill effects already flow into passives.'],
@@ -216,13 +219,17 @@ function EffectsHelp({ onClose }) {
             ['A save / All saves', 'Added to that saving throw (or every save).'],
           ]} />
 
-          <H>Type: Add bonus / Set to at least</H>
+          <H>Type: Add bonus / Set to at least / Set base</H>
           <p className="mb-1.5">
             <b>Add bonus</b> (the default) adds the formula to the stat. <b>Set to at least</b> raises the stat to the formula's value
             if it's lower, and does nothing if it's already higher — e.g. Gauntlets of Ogre Power: STR score · set to at least 19.
             When a floor wins, the other bonuses no longer matter and the ✦ breakdown shows only the floor.
             Available for ability scores, initiative, AC (bonus), passive scores, skills and saves — not for speed, max HP,
             weapons or AC calculation (which already uses the highest value).
+          </p>
+          <p className="mb-1.5">
+            <b>Set base</b> (speed only) sets the walking speed that bonuses are added to, e.g. a race's 25 or 30. With several,
+            the highest is used (a wood elf's 35 over the elf's 30). It only counts while speed is auto (see Speed below).
           </p>
           <p>
             Floors also apply to <b>manual</b> ability scores (bonuses don't, since they'd double-count what you typed), so magic
@@ -296,6 +303,13 @@ function EffectsHelp({ onClose }) {
           <p>If you type an AC or initiative value yourself, that value replaces everything, including effects. Clear it to go back to auto.
             Speed and max HP show the stored value plus effects; editing them stores the value without the effects.</p>
 
+          <H>Speed</H>
+          <p>
+            Speed is manual (the number you typed) or <b>auto</b>. Clear the speed field to make it auto: it becomes the highest
+            <b> Set base</b> effect, or 30 without one, plus the speed bonuses. Type a number to make it manual again (bonuses still add,
+            Set base effects don't). New characters start in auto mode; existing ones stay manual until you clear the field.
+          </p>
+
           <H>Max HP</H>
           <p>
             Max HP is manual (the number you typed) or <b>auto</b>. Clear the max HP field to make it auto: it becomes the sum of
@@ -320,6 +334,7 @@ function EffectsHelp({ onClose }) {
             ['Unarmored Defense (Barbarian)', 'AC calculation · 10+DEX+CON · If not wearing armor'],
             ['Unarmored Defense (Monk)', 'AC calculation · 10+DEX+WIS · If no armor and no shield'],
             ['Unarmored Movement', 'Speed · step(MONK_LVL, 2,10, 6,15, 10,20, 14,25, 18,30) · If no armor and no shield'],
+            ['Fleet of Foot', 'Speed · Set base · 35'],
             ['Fast Movement', 'Speed · 10 · If not wearing heavy armor'],
             ['Observant', 'Passive Perception · 5; Passive Investigation · 5'],
             ['Aura of Protection', 'All saves · max(1, CHA)'],

@@ -1448,7 +1448,7 @@ export default function CharacterSheet() {
       strength: 10, dexterity: 10, constitution: 10, intelligence: 10, wisdom: 10, charisma: 10,
       saving_throw_profs: [], skill_profs: [], skill_expertise: [],
       proficiency_bonus: 2, inspiration: 0,
-      armor_class: 10, armor_class_manual: false, initiative_bonus: 0, initiative_manual: false, speed: 30, size: 'Medium',
+      armor_class: 10, armor_class_manual: false, initiative_bonus: 0, initiative_manual: false, speed: 30, speed_auto: 0, size: 'Medium',
       max_hp: 0, current_hp: 0, temp_hp: 0,
       hit_dice: '', hit_dice_remaining: '',
       death_save_successes: 0, death_save_failures: 0,
@@ -1906,7 +1906,10 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
   const hpFxApplied = fxExhaustion >= 4 ? Math.floor(hpFx.total / 2) : hpFx.total
 
   const storedSpeed   = watch('speed') ?? 0
-  const effectiveSpeed = storedSpeed + speedFxApplied
+  // Auto speed: the highest "set base" effect (30 without one). The stored value is only used in manual mode.
+  const speedAuto      = !!watch('speed_auto')
+  const effectiveSpeed = (speedAuto ? computeEffectiveSpeed(speedFx.base?.value ?? 30, fxConditions, fxExhaustion) : storedSpeed) + speedFxApplied
+  const speedSources   = speedAuto && speedFx.base ? [speedFx.base, ...speedFx.sources] : speedFx.sources
 
   // Auto max HP: every class level's hit die result + CON modifier × total level (effects are added on top below).
   // The stored max_hp is kept in sync (halved at exhaustion 4+), so lists/PDF read it like a manual value.
@@ -2195,7 +2198,9 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     const speedBase   = watch('speed_base') ?? null  // null = no condition was active
     const hasSpeedFx  = activeConditions.some(c => SPEED_ZERO_CONDITIONS.has(c)) || watchedExhaustion >= 2
 
-    if (hasSpeedFx) {
+    if (watch('speed_auto')) {
+      // auto speed applies conditions itself
+    } else if (hasSpeedFx) {
       if (speedBase == null) {
         // First activation: save current speed as base, then apply effect
         setValue('speed_base', currSpeed, { shouldDirty: true })
@@ -2254,7 +2259,7 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
 
   useEffect(() => {
     if (isNew) {
-      api.post('/characters', { name: '', ability_auto: ABILITIES, features_list: [BASE_ABILITY_FEATURE], max_hp_auto: 1 })
+      api.post('/characters', { name: '', ability_auto: ABILITIES, features_list: [BASE_ABILITY_FEATURE], max_hp_auto: 1, speed_auto: 1 })
         .then(r => navigate(`/characters/${r.data.id}`, { replace: true, state: location.state }))
         .catch(() => { setError('Failed to create character'); setLoading(false) })
       return
@@ -3096,18 +3101,27 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
 
             {/* Speed */}
             <div className="flex-1 stat-box flex flex-col items-center justify-center">
-              <div className="label text-xs text-center whitespace-nowrap">🥾 Speed 🥾<EffectMarker label="Speed" sources={speedFx.sources} onShow={setEffectInfo} /></div>
+              <div className="label text-xs text-center whitespace-nowrap">🥾 Speed 🥾<EffectMarker label="Speed" sources={speedSources} onShow={setEffectInfo} /></div>
               <input type="text" inputMode="numeric"
                 value={speedEdit !== null ? speedEdit : String(effectiveSpeed)}
                 onFocus={() => setSpeedEdit(String(effectiveSpeed))}
                 onChange={e => setSpeedEdit(e.target.value)}
                 onBlur={() => {
-                  const n = parseInt((speedEdit ?? '').trim())
-                  if (!isNaN(n)) setValue('speed', Math.max(0, n - speedFxApplied), { shouldDirty: true })
+                  const raw = (speedEdit ?? '').trim()
+                  const n   = parseInt(raw)
+                  if (raw === '') {
+                    // Empty → auto (like AC / initiative / max HP)
+                    if (!speedAuto) setValue('speed_auto', 1, { shouldDirty: true })
+                  } else if (!isNaN(n) && n !== effectiveSpeed) {   // unchanged — keep auto mode
+                    setValue('speed', Math.max(0, n - speedFxApplied), { shouldDirty: true })
+                    if (speedAuto) setValue('speed_auto', 0, { shouldDirty: true })
+                  }
+                  // Auto speed applies conditions itself, so there is no value to restore after one
+                  if ((speedAuto || raw === '') && watch('speed_base') != null) setValue('speed_base', null, { shouldDirty: true })
                   setSpeedEdit(null)
                 }}
                 onKeyDown={e => { if (e.key === 'Enter') e.target.blur() }}
-                title={sourcesTitle(speedFx.sources) || undefined}
+                title={sourcesTitle(speedSources) || undefined}
                 className="no-spinner bg-transparent border-0 text-center w-full p-0 text-lg font-bold focus:outline-none text-stone-100 font-sans mt-1"
                 disabled={readOnly} />
             </div>

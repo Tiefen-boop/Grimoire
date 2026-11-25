@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useFieldArray } from 'react-hook-form'
 import { PlusIcon, TrashIcon, PencilIcon, CheckIcon, ChevronDownIcon, SparklesIcon } from '@heroicons/react/24/outline'
 import Modal from './Modal'
+import DragHandle from './DragHandle'
 import { evalFormula } from '../utils/formulaEval'
 import { armorState, effectSources, weaponEffects, addBonusToFormula } from '../utils/featureEffects'
 import Markdown from './Markdown'
@@ -60,9 +61,6 @@ export default function EquipmentSection({ control, register, watch, setValue, r
   const [expanded, setExpanded]   = useState(new Set())
   const [editing, setEditing]     = useState(new Set())
   const [itemErrors, setItemErrors] = useState({})  // field.id → failed check (see validateItem)
-  const [draggingEquipId, setDraggingEquipId] = useState(null)
-
-  const dragIndexRef = useRef(null)
 
   // Currency: controlled text inputs with arithmetic support
   const CURRENCY_KEYS = ['copper', 'silver', 'electrum', 'gold', 'platinum']
@@ -128,32 +126,6 @@ export default function EquipmentSection({ control, register, watch, setValue, r
   useEffect(() => {
     onEditingChange?.(editing.size > 0)
   }, [editing.size])
-
-  const equipTouchMoveRef = useRef(null)
-  equipTouchMoveRef.current = (e) => {
-    if (dragIndexRef.current === null) return
-    e.preventDefault()
-    const touch = e.touches[0]
-    const el = document.elementFromPoint(touch.clientX, touch.clientY)
-    const target = el?.closest('[data-reorder-type="equipment"]')
-    if (!target) return
-    const targetIndex = parseInt(target.dataset.reorderIndex)
-    if (!isNaN(targetIndex) && targetIndex !== dragIndexRef.current &&
-        allEquip[dragIndexRef.current]?.type === allEquip[targetIndex]?.type) {
-      move(dragIndexRef.current, targetIndex)
-      dragIndexRef.current = targetIndex
-    }
-  }
-  useEffect(() => {
-    const onMove = (e) => equipTouchMoveRef.current(e)
-    const onEnd  = () => { dragIndexRef.current = null; setDraggingEquipId(null) }
-    document.addEventListener('touchmove', onMove, { passive: false })
-    document.addEventListener('touchend',  onEnd)
-    return () => {
-      document.removeEventListener('touchmove', onMove)
-      document.removeEventListener('touchend',  onEnd)
-    }
-  }, [])
 
   const prevLen                   = useRef(0)
   const pendingNewItem            = useRef(false)
@@ -386,7 +358,7 @@ export default function EquipmentSection({ control, register, watch, setValue, r
                 }
 
                 return (
-                  <div key={field.id} className={`bg-stone-800 border rounded-lg overflow-hidden transition duration-200 ${draggingEquipId === field.id ? 'scale-[1.03] shadow-2xl border-stone-400 relative z-10' : 'border-stone-700'}`}>
+                  <div key={field.id} data-reorder-group={cat.type} data-reorder-index={i} className="bg-stone-800 border border-stone-700 rounded-lg overflow-hidden">
 
                     {/* ── EDIT MODE ─────────────────────────────────────── */}
                     {isEditing && !readOnly ? (
@@ -419,36 +391,14 @@ export default function EquipmentSection({ control, register, watch, setValue, r
 
                     ) : (
                     /* ── VIEW MODE ──────────────────────────────────────── */
-                      <div
-                        data-reorder-type="equipment"
-                        data-reorder-index={i}
-                        onDragOver={e => {
-                          e.preventDefault()
-                          if (dragIndexRef.current !== null && dragIndexRef.current !== i &&
-                              allEquip[dragIndexRef.current]?.type === allEquip[i]?.type) {
-                            move(dragIndexRef.current, i)
-                            dragIndexRef.current = i
-                          }
-                        }}
-                        onDrop={e => e.preventDefault()}
-                      >
+                      <div>
                         <div className="flex flex-col px-2 py-2 cursor-pointer select-none"
                           onClick={() => toggleExpand(field.id)}>
 
                           {/* Primary row: drag + chevron + name + NOT PROFICIENT + buttons */}
                           <div className="flex items-center gap-1.5">
                             {/* Drag handle */}
-                            {!readOnly && (
-                              <span
-                                draggable
-                                onDragStart={e => { e.stopPropagation(); dragIndexRef.current = i; setDraggingEquipId(field.id) }}
-                                onDragEnd={() => { dragIndexRef.current = null; setDraggingEquipId(null) }}
-                                onTouchStart={e => { e.stopPropagation(); dragIndexRef.current = i; setDraggingEquipId(field.id) }}
-                                onClick={e => e.stopPropagation()}
-                                title="Drag to reorder"
-                                className="cursor-grab active:cursor-grabbing text-stone-600 hover:text-stone-400 select-none shrink-0 text-sm leading-none"
-                              >⠿</span>
-                            )}
+                            {!readOnly && <DragHandle onMove={move} />}
 
                             <ChevronDownIcon className={`w-4 h-4 text-stone-500 shrink-0 transition-transform ${isExpanded ? '' : '-rotate-90'}`} />
 

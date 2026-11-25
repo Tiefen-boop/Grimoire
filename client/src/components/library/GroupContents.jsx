@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { ChevronDownIcon, PencilIcon, XMarkIcon, PlusIcon, LockClosedIcon } from '@heroicons/react/24/outline'
 import { entryLabel } from '../../utils/library'
+import DragHandle from '../DragHandle'
 import { SourceTag } from './LibraryFilters'
 import EntryPreview from './EntryPreview'
 
@@ -21,42 +22,11 @@ export default function GroupContents({ group, items, onChange, entries, sources
   const otherTags = row => [...new Set([...(row.meta.races || []), ...(row.meta.classes || []), ...(row.meta.grants || [])].map(t => t?.id ?? t))]
     .filter(id => !own.has(id)).map(id => byId.get(id)).filter(Boolean).map(entryLabel)
 
-  // Refs hold the latest order and dragged entry: several drag events can fire before the next render
-  const itemsRef  = useRef(items)
-  itemsRef.current = items
-  const dragIdRef = useRef(null)
-  const [draggingId, setDraggingId] = useState(null)
-  function startDrag(id) { dragIdRef.current = id; setDraggingId(id) }
-  function endDrag() { dragIdRef.current = null; setDraggingId(null) }
-  function dragOver(targetId) {
-    const from = itemsRef.current.findIndex(it => keyOf(it) === dragIdRef.current)
-    const to   = itemsRef.current.findIndex(it => keyOf(it) === targetId)
-    if (from < 0 || to < 0 || from === to) return
-    if (isClass && itemsRef.current[from].level !== itemsRef.current[to].level) return
-    const next = [...itemsRef.current]
+  function move(from, to) {
+    const next = [...items]
     next.splice(to, 0, next.splice(from, 1)[0])
-    itemsRef.current = next
     onChange(next)
   }
-  const touchMoveRef = useRef(null)
-  touchMoveRef.current = e => {
-    if (dragIdRef.current === null) return
-    e.preventDefault()
-    const touch = e.touches[0]
-    const row = document.elementFromPoint(touch.clientX, touch.clientY)?.closest('[data-reorder-type="bundle"]')
-    if (row) dragOver(row.dataset.rowKey)
-  }
-  useEffect(() => {
-    const onMove = e => touchMoveRef.current(e)
-    document.addEventListener('touchmove', onMove, { passive: false })
-    document.addEventListener('touchend', endDrag)
-    document.addEventListener('touchcancel', endDrag)
-    return () => {
-      document.removeEventListener('touchmove', onMove)
-      document.removeEventListener('touchend', endDrag)
-      document.removeEventListener('touchcancel', endDrag)
-    }
-  }, [])
 
   return (
     <div className="space-y-2">
@@ -70,16 +40,10 @@ export default function GroupContents({ group, items, onChange, entries, sources
           const isOpen = openRows.has(row.id)
           return (
             <div key={key}
-              data-reorder-type={canDrag ? 'bundle' : undefined} data-row-key={key}
-              onDragOver={e => { if (canDrag && dragIdRef.current !== null) { e.preventDefault(); dragOver(key) } }}
-              onDrop={e => e.preventDefault()}
-              className={`bg-stone-800 border rounded-lg px-2 py-1 ${draggingId === key ? 'border-stone-400 shadow-2xl' : 'border-stone-700'}`}>
+              data-reorder-group={canDrag ? (isClass ? `level-${it.level}` : 'race') : undefined} data-reorder-index={items.indexOf(it)} data-row-key={key}
+              className="bg-stone-800 border border-stone-700 rounded-lg px-2 py-1">
               <div className="flex items-center gap-2">
-                {canDrag && (
-                  <span draggable title="Drag to reorder"
-                    onDragStart={() => startDrag(key)} onDragEnd={endDrag} onTouchStart={() => startDrag(key)}
-                    className="cursor-grab active:cursor-grabbing touch-none text-stone-600 hover:text-stone-400 select-none shrink-0 text-sm leading-none px-1 py-1">⠿</span>
-                )}
+                {canDrag && <DragHandle onMove={move} className="px-1 py-1" />}
                 {isClass && <span className="text-xs bg-stone-700 text-stone-300 px-2 py-0.5 rounded shrink-0">{it.level ? `Lv. ${it.level}` : 'Choice'}</span>}
                 <div onClick={() => toggle(row.id)} className="flex-1 min-w-0 flex flex-wrap items-center gap-x-2 cursor-pointer select-none">
                   <ChevronDownIcon className={`w-4 h-4 text-stone-500 shrink-0 transition-transform ${isOpen ? '' : '-rotate-90'}`} />

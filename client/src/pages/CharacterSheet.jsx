@@ -9,6 +9,7 @@ import Importer from '../components/library/Importer'
 import { planGrants, subclassChoice, planSummary } from '../utils/library'
 import EquipmentSection from '../components/EquipmentSection'
 import Modal from '../components/Modal'
+import DragHandle from '../components/DragHandle'
 import { evalFormula, canonicalizeFormula } from '../utils/formulaEval'
 import { effectBonus, effectSources, applyEffects, sourcesTitle, armorState, bestAcBase, weaponEffects, addBonusToFormula } from '../utils/featureEffects'
 import { effectSummary } from '../components/EffectsEditor'
@@ -918,8 +919,6 @@ function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPrep
   })
   const prevSpellsLengthRef = useRef(0)
   const pendingNewSpell     = useRef(false)
-  const spellDragRef        = useRef(null)
-  const [draggingSpellId, setDraggingSpellId] = useState(null)
 
   useEffect(() => {
     if (pendingNewSpell.current && spellFields.length > prevSpellsLengthRef.current) {
@@ -943,32 +942,6 @@ function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPrep
     addSpell(mkSpell(lvl))
     setExpandedLevels(prev => new Set([...prev, lvl]))
   }
-  const spellTouchMoveRef = useRef(null)
-  spellTouchMoveRef.current = (e) => {
-    if (spellDragRef.current === null) return
-    e.preventDefault()
-    const touch = e.touches[0]
-    const el = document.elementFromPoint(touch.clientX, touch.clientY)
-    const target = el?.closest('[data-reorder-type="spell"]')
-    if (!target) return
-    const targetIndex = parseInt(target.dataset.reorderIndex)
-    if (!isNaN(targetIndex) && targetIndex !== spellDragRef.current &&
-        allSpells[spellDragRef.current]?.level === allSpells[targetIndex]?.level) {
-      moveSpell(spellDragRef.current, targetIndex)
-      spellDragRef.current = targetIndex
-    }
-  }
-  useEffect(() => {
-    const onMove = (e) => spellTouchMoveRef.current(e)
-    const onEnd  = () => { spellDragRef.current = null; setDraggingSpellId(null) }
-    document.addEventListener('touchmove', onMove, { passive: false })
-    document.addEventListener('touchend',  onEnd)
-    return () => {
-      document.removeEventListener('touchmove', onMove)
-      document.removeEventListener('touchend',  onEnd)
-    }
-  }, [])
-
   function startEditSpell(fieldId) { setEditingSpells(prev => new Set([...prev, fieldId])) }
   function stopEditSpell(fieldId)  { setEditingSpells(prev => { const n = new Set(prev); n.delete(fieldId); return n }) }
   function toggleExpandSpell(fieldId) {
@@ -1136,7 +1109,7 @@ function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPrep
                     const hasExpandedContent = sp.school || compDisplay || sp.duration || sp.description || sp.higher_level
 
                     return (
-                      <div key={field.id} className={`transition duration-200 ${draggingSpellId === field.id ? 'scale-[1.03] shadow-2xl relative z-10 bg-stone-700 rounded-lg' : ''}`}>
+                      <div key={field.id} data-reorder-group="spell" data-reorder-index={i}>
                         {isEditingSpell && !readOnly ? (
                           <div className="px-3 py-2 space-y-2" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) stopEditSpell(field.id) }}>
                             <SpellFields path={`classes.${classIndex}.spells.${i}`} register={register} watch={watch}
@@ -1163,33 +1136,11 @@ function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPrep
                             </button>
                           </div>
                         ) : (
-                          <div
-                            data-reorder-type="spell"
-                            data-reorder-index={i}
-                            onDragOver={e => {
-                              e.preventDefault()
-                              if (spellDragRef.current !== null && spellDragRef.current !== i &&
-                                  allSpells[spellDragRef.current]?.level === allSpells[i]?.level) {
-                                moveSpell(spellDragRef.current, i)
-                                spellDragRef.current = i
-                              }
-                            }}
-                            onDrop={e => e.preventDefault()}
-                          >
+                          <div>
                             {/* View mode header row */}
                             <div className="flex items-start gap-1.5 px-3 py-2 cursor-pointer select-none"
                               onClick={() => toggleExpandSpell(field.id)}>
-                              {!readOnly && (
-                                <span
-                                  draggable
-                                  onDragStart={e => { e.stopPropagation(); spellDragRef.current = i; setDraggingSpellId(field.id) }}
-                                  onDragEnd={() => { spellDragRef.current = null; setDraggingSpellId(null) }}
-                                  onTouchStart={e => { e.stopPropagation(); spellDragRef.current = i; setDraggingSpellId(field.id) }}
-                                  onClick={e => e.stopPropagation()}
-                                  title="Drag to reorder within level"
-                                  className="cursor-grab active:cursor-grabbing text-stone-600 hover:text-stone-400 select-none shrink-0 text-sm leading-none mt-0.5"
-                                >⠿</span>
-                              )}
+                              {!readOnly && <DragHandle onMove={moveSpell} title="Drag to reorder within level" className="mt-0.5" />}
                               <ChevronDownIcon className={`w-3.5 h-3.5 text-stone-500 shrink-0 mt-0.5 transition-transform ${isExpandedSpell ? '' : '-rotate-90'}`} />
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-1.5">
@@ -1597,8 +1548,6 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
   const [editingFeatures, setEditingFeatures] = useState(new Set())
   const prevFeaturesLengthRef = useRef(0)
   const pendingNewFeature    = useRef(false)
-  const featureDragRef       = useRef(null)
-  const [draggingFeatureId, setDraggingFeatureId] = useState(null)
   const [outOfChargesModal, setOutOfChargesModal] = useState(null) // { name }
 
   const [editingClasses,  setEditingClasses]  = useState(new Set())
@@ -1642,31 +1591,6 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
     }
     prevFeaturesLengthRef.current = featureFields.length
   }, [featureFields.length])
-
-  const featureTouchMoveRef = useRef(null)
-  featureTouchMoveRef.current = (e) => {
-    if (featureDragRef.current === null) return
-    e.preventDefault()
-    const touch = e.touches[0]
-    const el = document.elementFromPoint(touch.clientX, touch.clientY)
-    const target = el?.closest('[data-reorder-type="feature"]')
-    if (!target) return
-    const targetIndex = parseInt(target.dataset.reorderIndex)
-    if (!isNaN(targetIndex) && targetIndex !== featureDragRef.current) {
-      moveFeature(featureDragRef.current, targetIndex)
-      featureDragRef.current = targetIndex
-    }
-  }
-  useEffect(() => {
-    const onMove = (e) => featureTouchMoveRef.current(e)
-    const onEnd  = () => { featureDragRef.current = null; setDraggingFeatureId(null) }
-    document.addEventListener('touchmove', onMove, { passive: false })
-    document.addEventListener('touchend',  onEnd)
-    return () => {
-      document.removeEventListener('touchmove', onMove)
-      document.removeEventListener('touchend',  onEnd)
-    }
-  }, [])
 
   useEffect(() => {
     if (pendingNewClass.current && classFields.length > prevClassesLengthRef.current) {
@@ -3567,7 +3491,7 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
             const featOff           = featTogglable && !featActive
             const rechLabel = featChargesRech === 'short' ? 'Short Rest' : featChargesRech === 'long' ? 'Long Rest' : null
             return (
-              <div key={field.id} className={`bg-stone-800 border rounded-lg overflow-hidden transition duration-200 ${draggingFeatureId === field.id ? 'scale-[1.03] shadow-2xl border-stone-400 relative z-10' : 'border-stone-700'}`}>
+              <div key={field.id} data-reorder-group="feature" data-reorder-index={i} className="bg-stone-800 border border-stone-700 rounded-lg overflow-hidden">
                 {isEditing && !readOnly ? (
                   <div className="p-2 space-y-2" onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) stopEditFeature(field.id) }}>
                     <FeatureFields path={`features_list.${i}`} register={register} watch={watch} setValue={setValue} charStats={charStats}
@@ -3583,31 +3507,10 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
                       </>} />
                   </div>
                 ) : (
-                  <div
-                    data-reorder-type="feature"
-                    data-reorder-index={i}
-                    onDragOver={e => {
-                      e.preventDefault()
-                      if (featureDragRef.current !== null && featureDragRef.current !== i) {
-                        moveFeature(featureDragRef.current, i)
-                        featureDragRef.current = i
-                      }
-                    }}
-                    onDrop={e => e.preventDefault()}
-                  >
+                  <div>
                     <div className="flex items-center gap-1.5 px-3 py-2 cursor-pointer select-none"
                       onClick={() => toggleExpandFeature(field.id)}>
-                      {!readOnly && (
-                        <span
-                          draggable
-                          onDragStart={e => { e.stopPropagation(); featureDragRef.current = i; setDraggingFeatureId(field.id) }}
-                          onDragEnd={() => { featureDragRef.current = null; setDraggingFeatureId(null) }}
-                          onTouchStart={e => { e.stopPropagation(); featureDragRef.current = i; setDraggingFeatureId(field.id) }}
-                          onClick={e => e.stopPropagation()}
-                          title="Drag to reorder"
-                          className="cursor-grab active:cursor-grabbing text-stone-600 hover:text-stone-400 select-none shrink-0 text-sm leading-none"
-                        >⠿</span>
-                      )}
+                      {!readOnly && <DragHandle onMove={moveFeature} />}
                       <ChevronDownIcon className={`w-4 h-4 text-stone-500 shrink-0 transition-transform ${isExpanded ? '' : '-rotate-90'}`} />
                       <div className="flex-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">

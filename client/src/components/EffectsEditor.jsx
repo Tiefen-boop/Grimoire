@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useState, useId } from 'react'
 import { PlusIcon, TrashIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { canonicalizeFormula } from '../utils/formulaEval'
-import { effectValue, conditionsForTarget, isWeaponTarget, supportsMinMode, supportsBaseMode, supportsMode, WEAPON_FILTERS, weaponFilterLabel } from '../utils/featureEffects'
+import { effectValue, conditionsForTarget, isWeaponTarget, isSpellTarget, supportsMinMode, supportsBaseMode, supportsMode, WEAPON_FILTERS, weaponFilterLabel } from '../utils/featureEffects'
 
 // Editor + in-app documentation for effects on features and items
 
@@ -11,6 +11,7 @@ const SKILL_NAMES = [
   'Acrobatics', 'Animal Handling', 'Arcana', 'Athletics', 'Deception', 'History', 'Insight', 'Intimidation', 'Investigation',
   'Medicine', 'Nature', 'Perception', 'Performance', 'Persuasion', 'Religion', 'Sleight of Hand', 'Stealth', 'Survival',
 ]
+const SPELL_CLASSES = ['Artificer', 'Bard', 'Cleric', 'Druid', 'Paladin', 'Ranger', 'Sorcerer', 'Warlock', 'Wizard']
 const SPECIFIC_WEAPONS = [
   'Club', 'Dagger', 'Greatclub', 'Handaxe', 'Javelin', 'Light Hammer', 'Mace', 'Quarterstaff', 'Sickle', 'Spear',
   'Light Crossbow', 'Dart', 'Shortbow', 'Sling',
@@ -41,6 +42,10 @@ const EFFECT_TARGET_GROUPS = [
     { value: 'weapon_attack', label: 'Weapon attack' },
     { value: 'weapon_damage', label: 'Weapon damage' },
   ]},
+  { label: 'Spells', options: [
+    { value: 'spell_attack', label: 'Spell attack' },
+    { value: 'spell_dc',     label: 'Spell save DC' },
+  ]},
   { label: 'Skills', options: [
     { value: 'skill:*', label: 'All skills' },
     ...SKILL_NAMES.map(name => ({ value: `skill:${name}`, label: name })),
@@ -66,11 +71,14 @@ export function effectSummary(eff, { item = false } = {}) {
   const isBase = eff.mode === 'base' && supportsBaseMode(eff.target)
   const amount = eff.target === 'ac_calc' || isBase ? `= ${value}` : isMin ? `at least ${value}` : /^[+\-]/.test(value) ? value : `+${value}`
   const weapon = isWeaponTarget(eff.target) ? ` (${weaponFilterLabel(eff.weapon).toLowerCase()})` : ''
-  return `${effectTargetLabel(eff.target)}${isBase ? ' base' : ''} ${amount}${weapon}${cond && cond.value !== 'always' ? ` (${cond.label.toLowerCase()})` : ''}`
+  const spells = isSpellTarget(eff.target) && eff.spell_class?.trim() ? ` (${eff.spell_class.trim()} spells)` : ''
+  return `${effectTargetLabel(eff.target)}${isBase ? ' base' : ''} ${amount}${weapon}${spells}${cond && cond.value !== 'always' ? ` (${cond.label.toLowerCase()})` : ''}`
 }
 
 export default function EffectsEditor({ effects, onChange, charStats, item = false }) {
   const [showHelp, setShowHelp] = useState(false)
+  const listId = useId()
+  const spellClasses = [...new Set([...(charStats?.classes || []).map(c => c?.name?.trim()).filter(Boolean), ...SPELL_CLASSES])]
   const update = (idx, patch) => {
     const next = effects.map((e, j) => {
       if (j !== idx) return e
@@ -78,6 +86,7 @@ export default function EffectsEditor({ effects, onChange, charStats, item = fal
       if (!conditionsForTarget(merged.target, { item }).some(c => c.value === merged.condition)) merged.condition = 'always'
       if (isWeaponTarget(merged.target) && !merged.weapon) merged.weapon = 'all'
       if (!isWeaponTarget(merged.target)) delete merged.weapon
+      if (!isSpellTarget(merged.target)) delete merged.spell_class
       if (!supportsMode(merged.target, merged.mode)) delete merged.mode
       return merged
     })
@@ -149,6 +158,14 @@ export default function EffectsEditor({ effects, onChange, charStats, item = fal
                 </select>
               </label>
             )}
+            {/* Which class's spells (spell targets only) */}
+            {isSpellTarget(eff.target) && (
+              <label className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-stone-500 w-10">Class</span>
+                <input value={eff.spell_class || ''} onChange={e => update(idx, { spell_class: e.target.value })}
+                  list={listId} className="input w-56" placeholder="All classes" title="Leave empty for every class's spells" />
+              </label>
+            )}
             {/* Condition */}
             <label className="flex items-center gap-2 flex-wrap">
               <span className="text-xs text-stone-500 w-10">When</span>
@@ -163,6 +180,7 @@ export default function EffectsEditor({ effects, onChange, charStats, item = fal
         className="btn btn-secondary btn-sm">
         <PlusIcon className="w-4 h-4 mr-1" /> Add Effect
       </button>
+      <datalist id={listId}>{spellClasses.map(c => <option key={c} value={c} />)}</datalist>
       {showHelp && <EffectsHelp onClose={() => setShowHelp(false)} />}
     </div>
   )
@@ -202,7 +220,7 @@ function EffectsHelp({ onClose }) {
           </p>
           <p className="mt-2">
             Each effect has: <b>Applies to</b> (what it changes), a <b>Bonus</b> formula, a <b>When</b> condition, and — depending
-            on the target — a <b>Type</b> (add / set to at least / set base) and <b>With</b> (which weapons).
+            on the target — a <b>Type</b> (add / set to at least / set base), <b>With</b> (which weapons) or <b>Class</b> (whose spells).
           </p>
 
           <H>Applies to</H>
@@ -215,6 +233,7 @@ function EffectsHelp({ onClose }) {
             ['STR … CHA score', 'Builds an auto-calculated ability score (see Ability scores below).'],
             ['Passive Perception / Insight / Investigation', 'Added to that passive score only (e.g. Observant +5). Skill effects already flow into passives.'],
             ['Weapon attack / Weapon damage', 'Added to the attack bonus or damage of matching weapons (see With).'],
+            ['Spell attack / Spell save DC', 'Added to the spell attack bonus or spell save DC of your casting classes, or of one class (see Class).'],
             ['A skill / All skills', 'Added to that skill (or every skill). Also flows into passive scores.'],
             ['A save / All saves', 'Added to that saving throw (or every save).'],
           ]} />
@@ -225,7 +244,7 @@ function EffectsHelp({ onClose }) {
             if it's lower, and does nothing if it's already higher — e.g. Gauntlets of Ogre Power: STR score · set to at least 19.
             When a floor wins, the other bonuses no longer matter and the ✦ breakdown shows only the floor.
             Available for ability scores, initiative, AC (bonus), passive scores, skills and saves — not for speed, max HP,
-            weapons or AC calculation (which already uses the highest value).
+            weapons, spells or AC calculation (which already uses the highest value).
           </p>
           <p className="mb-1.5">
             <b>Set base</b> (speed only) sets the walking speed that bonuses are added to, e.g. a race's 25 or 30. With several,
@@ -273,6 +292,12 @@ function EffectsHelp({ onClose }) {
             ['Unarmed strike', 'Only the unarmed strike row.'],
             ['Specific weapon', 'Only weapons of that type (e.g. Longbow).'],
           ]} />
+
+          <H>Class (spell effects)</H>
+          <p>
+            Leave <b>Class</b> empty to affect the spells of every class. Enter a class name to affect only that class's spells
+            (e.g. Warlock for a Rod of the Pact Keeper). For two classes, add one effect per class.
+          </p>
 
           <H>Formulas</H>
           <p className="mb-1.5">Formulas are used by effects and by weapon/armor fields. Results of effects are rounded down. Letters are case-insensitive, and abbreviations are rewritten to the standard form when you leave the field.</p>
@@ -339,7 +364,9 @@ function EffectsHelp({ onClose }) {
             ['Observant', 'Passive Perception · 5; Passive Investigation · 5'],
             ['Aura of Protection', 'All saves · max(1, CHA)'],
             ['Cloak / Ring of Protection (item)', 'AC (bonus) · 1 · If attuned; All saves · 1 · If attuned'],
-            ['Stone of Good Luck (item)', 'All skills · 1 · If attuned; All saves · 1 · If attuned'],
+            ['Stone of Good Luck (item)', 'All skills · 1 · If attuned; All saves · 1 · If attuned; Initiative · 1 · If attuned'],
+            ['+1 Wand of the War Mage (item)', 'Spell attack · 1 · If attuned'],
+            ['+1 Rod of the Pact Keeper (item)', 'Spell attack · 1 · Class Warlock · If attuned; Spell save DC · 1 · Class Warlock · If attuned'],
             ['Gauntlets of Ogre Power (item)', 'STR score · Set to at least · 19 · If attuned'],
             ['Headband of Intellect (item)', 'INT score · Set to at least · 19 · If attuned'],
             ['Belt of Hill Giant Strength (item)', 'STR score · Set to at least · 21 · If attuned'],

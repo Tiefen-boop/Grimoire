@@ -11,7 +11,7 @@ import EquipmentSection from '../components/EquipmentSection'
 import Modal from '../components/Modal'
 import DragHandle from '../components/DragHandle'
 import { evalFormula, canonicalizeFormula } from '../utils/formulaEval'
-import { effectBonus, effectSources, applyEffects, sourcesTitle, armorState, bestAcBase, weaponEffects, addBonusToFormula } from '../utils/featureEffects'
+import { effectBonus, effectSources, applyEffects, sourcesTitle, armorState, bestAcBase, weaponEffects, spellEffects, addBonusToFormula } from '../utils/featureEffects'
 import { effectSummary } from '../components/EffectsEditor'
 import FeatureFields, { mkFeature } from '../components/forms/FeatureFields'
 import SpellFields, { mkSpell, SPELL_SCHOOLS } from '../components/forms/SpellFields'
@@ -667,7 +667,7 @@ function setCookie(name, value) {
 
 const ATTACKS_SPELL_FILTERS_GENERAL = SPELL_FILTERS_GENERAL.filter(f => f.key !== 'prepared')
 
-function AttacksSpellcastingBlock({ classIndex, className, castingAbility, spellPreparation, control, watch, setValue, watchedProfBonus, watchedAbilities, concentratingInfo, onConcentrate }) {
+function AttacksSpellcastingBlock({ classIndex, className, castingAbility, spellPreparation, control, watch, setValue, watchedProfBonus, watchedAbilities, spellFx, onShowEffect, concentratingInfo, onConcentrate }) {
   const allSpells = useWatch({ control, name: `classes.${classIndex}.spells` }) || []
 
   const cookieKey = `grimoire_atk_exp_${(className || 'unknown').replace(/\W+/g, '_')}`
@@ -683,8 +683,8 @@ function AttacksSpellcastingBlock({ classIndex, className, castingAbility, spell
 
   const abilityIdx  = ABILITIES.indexOf(castingAbility)
   const abilityMod  = abilityIdx >= 0 ? Math.floor(((watchedAbilities[abilityIdx] ?? 10) - 10) / 2) : 0
-  const saveDC      = 8 + watchedProfBonus + abilityMod
-  const attackBonus = watchedProfBonus + abilityMod
+  const saveDC      = 8 + watchedProfBonus + abilityMod + spellFx.dc.total
+  const attackBonus = watchedProfBonus + abilityMod + spellFx.attack.total
 
   function toggleBlock() {
     const next = !blockExpanded; setBlockExpanded(next); setCookie(cookieKey, String(next))
@@ -742,11 +742,11 @@ function AttacksSpellcastingBlock({ classIndex, className, castingAbility, spell
           {/* Attack bonus + Save DC */}
           <div className="flex justify-around mb-4">
             <div className="stat-box text-center min-w-24">
-              <div className="label text-xs text-center">Spell Attack</div>
+              <div className="label text-xs text-center">Spell Attack<EffectMarker label="Spell Attack" sources={spellFx.attack.sources} onShow={onShowEffect} /></div>
               <div className="text-2xl font-bold text-center text-stone-100 py-1">{fmtMod(attackBonus)}</div>
             </div>
             <div className="stat-box text-center min-w-24">
-              <div className="label text-xs text-center">Spell Save DC</div>
+              <div className="label text-xs text-center">Spell Save DC<EffectMarker label="Spell Save DC" sources={spellFx.dc.sources} onShow={onShowEffect} /></div>
               <div className="text-2xl font-bold text-center text-stone-100 py-1">{saveDC}</div>
             </div>
           </div>
@@ -900,7 +900,7 @@ function AttacksSpellcastingBlock({ classIndex, className, castingAbility, spell
   )
 }
 
-function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPreparation, control, register, watch, setValue, readOnly, watchedProfBonus, watchedAbilities }) {
+function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPreparation, control, register, watch, setValue, readOnly, watchedProfBonus, watchedAbilities, spellFx, onShowEffect }) {
   const { fields: spellFields, append: addSpell, remove: removeSpell, move: moveSpell } = useFieldArray({
     control, name: `classes.${classIndex}.spells`,
   })
@@ -931,8 +931,8 @@ function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPrep
 
   const abilityIdx  = ABILITIES.indexOf(castingAbility)
   const abilityMod  = abilityIdx >= 0 ? Math.floor(((watchedAbilities[abilityIdx] ?? 10) - 10) / 2) : 0
-  const saveDC      = 8 + watchedProfBonus + abilityMod
-  const attackBonus = watchedProfBonus + abilityMod
+  const saveDC      = 8 + watchedProfBonus + abilityMod + spellFx.dc.total
+  const attackBonus = watchedProfBonus + abilityMod + spellFx.attack.total
 
   function toggleLevel(lvl) {
     setExpandedLevels(prev => { const n = new Set(prev); n.has(lvl) ? n.delete(lvl) : n.add(lvl); return n })
@@ -986,11 +986,11 @@ function SpellcastingBlock({ classIndex, castingAbility, slotRecovery, spellPrep
             <div className={`text-2xl font-bold text-center py-1 ${ABILITY_COLORS[castingAbility]?.text || 'text-stone-100'}`}>{ABILITY_SHORT[castingAbility] || '—'}</div>
           </div>
           <div className="stat-box text-center min-w-20">
-            <div className="label text-xs text-center">Spell Save DC</div>
+            <div className="label text-xs text-center">Spell Save DC<EffectMarker label="Spell Save DC" sources={spellFx.dc.sources} onShow={onShowEffect} /></div>
             <div className="text-2xl font-bold text-center text-stone-100 py-1">{saveDC}</div>
           </div>
           <div className="stat-box text-center min-w-20">
-            <div className="label text-xs text-center">Spell Attack</div>
+            <div className="label text-xs text-center">Spell Attack<EffectMarker label="Spell Attack" sources={spellFx.attack.sources} onShow={onShowEffect} /></div>
             <div className="text-2xl font-bold text-center text-stone-100 py-1">{fmtMod(attackBonus)}</div>
           </div>
           <div className="stat-box text-center min-w-20">
@@ -3470,6 +3470,8 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
                   setValue={setValue}
                   watchedProfBonus={watchedProfBonus}
                   watchedAbilities={watchedAbilities}
+                  spellFx={spellEffects(fxSources, charStats, cls.name, currentArmor)}
+                  onShowEffect={setEffectInfo}
                   concentratingInfo={concentratingInfo}
                   onConcentrate={handleConcentrate}
                 />
@@ -3737,6 +3739,8 @@ const [expandedFeatures, setExpandedFeatures] = useState(new Set())
               readOnly={readOnly}
               watchedProfBonus={watchedProfBonus}
               watchedAbilities={watchedAbilities}
+              spellFx={spellEffects(fxSources, charStats, cls.name, currentArmor)}
+              onShowEffect={setEffectInfo}
             />
           </Section>
         )

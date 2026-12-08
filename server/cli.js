@@ -8,7 +8,10 @@ const fs       = require('fs')
 const path     = require('path')
 const readline = require('readline')
 
-const TABLE_ORDER = ['users', 'characters', 'campaigns', 'campaign_members', 'campaign_characters']
+const CORE_TABLES = ['users', 'characters', 'campaigns', 'campaign_members', 'campaign_characters']
+// Backups made before these tables existed don't have them; restoring one leaves the current rows as they are
+const LATER_TABLES = ['library_sources', 'library_entries']
+const TABLE_ORDER = [...CORE_TABLES, ...LATER_TABLES]
 
 const program = new Command()
 
@@ -106,13 +109,15 @@ program
       process.exit(1)
     }
 
-    if (backup.version !== 1 || !backup.tables || TABLE_ORDER.some(t => !Array.isArray(backup.tables[t]))) {
+    if (backup.version !== 1 || !backup.tables || CORE_TABLES.some(t => !Array.isArray(backup.tables[t]))) {
       console.error('Error: Backup file has an invalid format or unsupported version.')
       process.exit(1)
     }
 
+    const tables = TABLE_ORDER.filter(t => Array.isArray(backup.tables[t]))
+
     console.log(`Backup created: ${backup.created_at}`)
-    for (const name of TABLE_ORDER) {
+    for (const name of tables) {
       console.log(`  ${name}: ${backup.tables[name].length} rows`)
     }
 
@@ -131,10 +136,10 @@ program
     const db = getDb()
     db.pragma('foreign_keys = OFF')
     db.transaction(() => {
-      for (const name of [...TABLE_ORDER].reverse()) {
+      for (const name of [...tables].reverse()) {
         db.prepare(`DELETE FROM ${name}`).run()
       }
-      for (const name of TABLE_ORDER) {
+      for (const name of tables) {
         const rows = backup.tables[name]
         if (rows.length === 0) continue
         const cols = Object.keys(rows[0])
@@ -145,12 +150,12 @@ program
     })()
     db.pragma('foreign_keys = ON')
 
-    for (const name of TABLE_ORDER) {
+    for (const name of tables) {
       db.prepare(`UPDATE sqlite_sequence SET seq = (SELECT COALESCE(MAX(id), 0) FROM ${name}) WHERE name = ?`).run(name)
     }
 
     console.log('\nRestore complete:')
-    for (const name of TABLE_ORDER) {
+    for (const name of tables) {
       console.log(`  ${name}: ${backup.tables[name].length} rows restored`)
     }
     process.exit(0)

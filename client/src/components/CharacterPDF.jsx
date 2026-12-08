@@ -2,7 +2,7 @@ import React from 'react'
 import { Document, Page, View, Text, Image, StyleSheet, Font } from '@react-pdf/renderer'
 import { evalFormula } from '../utils/formulaEval'
 import { stripMarkdown } from '../utils/stripMarkdown'
-import { effectBonus, effectSources, applyEffects, armorState, weaponEffects, addBonusToFormula } from '../utils/featureEffects'
+import { effectBonus, effectSources, applyEffects, armorState, weaponEffects, spellEffects, addBonusToFormula } from '../utils/featureEffects'
 
 Font.register({
   family: 'NotoSans',
@@ -802,8 +802,9 @@ function SpellcastingPage({ d, cls }) {
 
   const abilityIdx  = ABILITIES.indexOf(cls.casting_ability)
   const abilityMod  = abilityIdx >= 0 ? mod(d[ABILITIES[abilityIdx]] ?? 10) : 0
-  const saveDC      = 8 + prof + abilityMod
-  const attackBonus = prof + abilityMod
+  const fx          = spellEffects(effectSources(d.features_list, d.equipment), { ...d, level: undefined, proficiency_bonus: prof }, cls.name, armorState(d.equipment))
+  const saveDC      = 8 + prof + abilityMod + fx.dc.total
+  const attackBonus = prof + abilityMod + fx.attack.total
 
   const spellsByLevel = {}
   for (const sp of spells) {

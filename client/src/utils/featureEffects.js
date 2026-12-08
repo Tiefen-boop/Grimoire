@@ -1,14 +1,16 @@
 import { evalFormula } from './formulaEval'
 
-// Effect shape stored on a feature or an inventory item: { target, value, condition, weapon? }
+// Effect shape stored on a feature or an inventory item: { target, value, condition, weapon?, spell_class?, mode? }
 //   target:    'initiative' | 'ac' | 'ac_calc' | 'speed' | 'max_hp'
 //              | 'ability:<ability>' | 'passive:<perception|insight|investigation>'
-//              | 'weapon_attack' | 'weapon_damage'
+//              | 'weapon_attack' | 'weapon_damage' | 'spell_attack' | 'spell_dc'
 //              | 'skill:<Skill name>' | 'skill:*' | 'save:<ability>' | 'save:*'
 //   value:     formula string (e.g. '5', 'PROF/2', '2*LVL'), rounded down
 //   condition: see EFFECT_CONDITIONS
 //   weapon:    weapon filter for weapon_attack/weapon_damage (see WEAPON_FILTERS)
-//   mode:      'add' (default) or 'min' — "set to at least" (e.g. Gauntlets of Ogre Power: STR at least 19)
+//   spell_class: class whose spells spell_attack/spell_dc apply to (none = every class)
+//   mode:      'add' (default), 'min' — "set to at least" (e.g. Gauntlets of Ogre Power: STR at least 19),
+//              or 'base' — "set base" (speed only, e.g. a race's walking speed; the highest is used)
 
 const ALWAYS = { value: 'always', label: 'Always' }
 
@@ -58,10 +60,18 @@ export const WEAPON_FILTERS = [
 
 export const isWeaponTarget = target => target === 'weapon_attack' || target === 'weapon_damage'
 
-// Targets where "set to at least" makes sense (not weapons, AC calculation, speed or max HP)
+export const isSpellTarget = target => target === 'spell_attack' || target === 'spell_dc'
+
+// Targets where "set to at least" makes sense (not weapons, spells, AC calculation, speed or max HP)
 export const supportsMinMode = target =>
   target === 'initiative' || target === 'ac' ||
   /^(ability|passive|skill|save):/.test(target || '')
+
+// Where "set base" makes sense: the number that bonuses are added to
+export const supportsBaseMode = target => target === 'speed'
+
+export const supportsMode = (target, mode) =>
+  mode === 'min' ? supportsMinMode(target) : mode === 'base' ? supportsBaseMode(target) : false
 
 export function weaponFilterLabel(filter) {
   if (filter?.startsWith('specific:')) return filter.slice(9)
@@ -87,6 +97,9 @@ function weaponMatches(filter = 'all', weapon) {
       return false
   }
 }
+
+const normalizeClass = name => String(name || '').trim().toLowerCase()
+const spellClassMatches = (wanted, className) => !normalizeClass(wanted) || normalizeClass(wanted) === normalizeClass(className)
 
 // What armor is currently equipped: { body: 'light'|'medium'|'heavy'|null, shield: bool }
 export function armorState(equipment) {
@@ -125,20 +138,27 @@ export function effectValue(formula, char) {
 }
 
 // Total bonus applied to `target` by all sources (features and items — see effectSources), plus where it came from.
-// `status` carries proficiency state (skills/saves), equipped armor (armorState) and the weapon (weapon targets).
+// `status` carries proficiency state (skills/saves), equipped armor (armorState), the weapon (weapon targets)
+// and the class casting the spell (spell targets).
 export function effectBonus(effectSourceList, char, target, status = {}) {
   let total = 0
   const sources = []
-  let min = null  // highest "set to at least" floor: { name, value }
+  let min = null   // highest "set to at least" floor: { name, value }
+  let base = null  // highest "set base": { name, value }
   for (const feat of effectSourceList || []) {
     for (const eff of feat?.effects || []) {
       if (!eff?.target || !targetMatches(eff.target, target)) continue
       if (!conditionMet(eff.condition, status, feat)) continue
       if (isWeaponTarget(target) && !weaponMatches(eff.weapon, status.weapon)) continue
+      if (isSpellTarget(target) && !spellClassMatches(eff.spell_class, status.spellClass)) continue
       const value = effectValue(eff.value, char)
       if (value === null) continue
       if (eff.mode === 'min' && supportsMinMode(target)) {
         if (!min || value > min.value) min = { name: feat.name || 'Unnamed', value }
+        continue
+      }
+      if (eff.mode === 'base' && supportsBaseMode(target)) {
+        if (!base || value > base.value) base = { name: feat.name || 'Unnamed', value, base: true }
         continue
       }
       if (!value && target !== 'ac_calc') continue
@@ -146,7 +166,7 @@ export function effectBonus(effectSourceList, char, target, status = {}) {
       sources.push({ name: feat.name || 'Unnamed', value })
     }
   }
-  return { total, sources, min }
+  return { total, sources, min, base }
 }
 
 // Final value = base + bonuses, raised to the highest "set to at least" floor if that's higher.
@@ -171,6 +191,15 @@ export function weaponEffects(effectSourceList, char, weapon, armor) {
   return {
     attack: effectBonus(effectSourceList, char, 'weapon_attack', status),
     damage: effectBonus(effectSourceList, char, 'weapon_damage', status),
+  }
+}
+
+// Spell attack/save DC effects for one class's spells
+export function spellEffects(effectSourceList, char, className, armor) {
+  const status = { spellClass: className, armor }
+  return {
+    attack: effectBonus(effectSourceList, char, 'spell_attack', status),
+    dc:     effectBonus(effectSourceList, char, 'spell_dc', status),
   }
 }
 

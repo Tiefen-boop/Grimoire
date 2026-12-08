@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS characters (
   initiative_bonus INTEGER NOT NULL DEFAULT 0,
   initiative_manual INTEGER NOT NULL DEFAULT 0,
   speed INTEGER NOT NULL DEFAULT 30,
+  -- 1 = speed auto-calculated from "set base" speed effects (30 without one)
+  speed_auto INTEGER NOT NULL DEFAULT 0,
   max_hp INTEGER NOT NULL DEFAULT 0,
   -- 1 = max HP auto-calculated from hit die rolls (classes[].hp_rolls) + CON×level
   max_hp_auto INTEGER NOT NULL DEFAULT 0,
@@ -176,6 +178,28 @@ CREATE TABLE IF NOT EXISTS campaign_characters (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(campaign_id, character_id)
 );
+
+-- Content library (filled by admins, imported into character sheets as copies)
+CREATE TABLE IF NOT EXISTS library_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,                       -- full name, e.g. 2014 Player's Handbook
+  tag TEXT NOT NULL UNIQUE COLLATE NOCASE   -- short tag, e.g. PHB'14
+);
+
+CREATE TABLE IF NOT EXISTS library_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('feature', 'item', 'spell', 'race', 'class', 'background')),
+  name TEXT NOT NULL,
+  source_id INTEGER REFERENCES library_sources(id) ON DELETE SET NULL,
+  -- JSON object. Features: {races: [id], classes: [{id, level}], backgrounds: [id], feat}, spells: {classes: [id], grants: [{id, level}]},
+  -- items: {rarity}. The ids are race/class/background entries; backgrounds are {order}, the others (subraces/subclasses have a parent) are {parent, order?, exclude?} (a subclass's order is in its class's)
+  -- and contain whatever is tagged with them. exclude: base race features that a subrace doesn't get.
+  meta TEXT NOT NULL DEFAULT '{}',
+  -- The entry as stored on a sheet (feature/item/spell), class settings (hit die, casting, subclass level),
+  -- or a background's equipment and money ({items: [{label, options: [[{id, name, amount}]]}], coins}). JSON object.
+  data TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS library_entries_kind ON library_entries(kind);
 
 CREATE TRIGGER IF NOT EXISTS characters_updated_at
   AFTER UPDATE ON characters
